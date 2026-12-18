@@ -224,7 +224,9 @@ def estimate_grid(y_mix: np.ndarray, sr: int, first_onset: float, y_low: np.ndar
     else:
         # onsets between the tracked beats vote too: 8ths at the halves (simple) or thirds (compound)
         vote = llr + 10.0 * float(np.log((r3 + 0.05) / (r2 + 0.05)))
-        margin = 4 + 0.1 * n_in
+        # each note pair is weak, noisy evidence (a sung dotted rhythm sits between 2:1 and 3:1), so the
+        # tune must lean compound by ~0.3 per pair on average, not just add up over a long song
+        margin = 4 + 0.3 * n_in
         d = 3 if vote > margin else 2 if vote < -margin else (3 if (r3 > 0.25 and r3 > 1.5 * r2) else 2)
     eighths = _subdivide(beats, d)
     ef = librosa.time_to_frames(eighths, sr=sr, hop_length=hop)
