@@ -12,6 +12,11 @@
   <link rel="manifest" href="/static/manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
+  <script>
+    // set the theme before first paint (no flash): saved choice, else the system setting
+    document.documentElement.dataset.theme = localStorage.getItem("theme") ||
+      (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  </script>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/vendor/Tone.js"></script>
   <script src="/static/vendor/verovio-toolkit-wasm.js" defer></script>
@@ -33,7 +38,12 @@
     </label>
     <button id="newBtn" class="tune-in" aria-label="New transcription"><span class="plus">+</span><span class="lbl">Tune in a song</span></button>
     <div class="spacer"></div>
-    <a id="downloadXml" class="link" href="#" download>MusicXML ↓</a>
+    <button class="link pdf-btn" type="button" title="Download the shown parts at this level as a PDF">PDF ↓</button>
+    <a id="downloadXml" class="link xml-link" href="#" download>MusicXML ↓</a>
+    <button id="themeBtn" class="theme-btn" type="button" aria-label="Switch theme">
+      <svg viewBox="0 0 24 24" class="i-moon" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+      <svg viewBox="0 0 24 24" class="i-sun" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
+    </button>
   </header>
 
   <nav class="band" id="levels" role="radiogroup" aria-label="Difficulty"></nav>
@@ -80,7 +90,16 @@
       </section>
       <section class="panel">
         <h3>Channels</h3>
+        <div class="room-row">
+          <span class="eyebrow">Room</span>
+          <div class="seg" id="roomSel" role="radiogroup" aria-label="Room reverb">
+            <button type="button" role="radio" data-room="dry">Dry</button>
+            <button type="button" role="radio" data-room="studio">Studio</button>
+            <button type="button" role="radio" data-room="hall">Hall</button>
+          </div>
+        </div>
         <div id="partsList"></div>
+        <p class="hint">Pick a sound for each part. Grand piano: Salamander samples (CC-BY, Alexander Holm).</p>
       </section>
       <section class="panel">
         <h3>Repeat</h3>
@@ -99,6 +118,17 @@
       <section class="panel">
         <h3>Polyrhythms</h3>
         <div id="polyList" class="poly"></div>
+      </section>
+      <section class="panel">
+        <h3>Export</h3>
+        <div class="export-row">
+          <label class="field paper">Paper
+            <select id="paperSel"><option value="letter">US Letter</option><option value="a4">A4</option></select>
+          </label>
+          <button class="tune-in pdf-btn" type="button">PDF ↓</button>
+          <a class="link xml-link" href="#" download>MusicXML ↓</a>
+        </div>
+        <p class="hint">Exports this level with the parts that are shown in the score.</p>
       </section>
       <section class="panel">
         <h3>Signal</h3>

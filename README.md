@@ -45,6 +45,18 @@ The Mac does the transcription, so it must be on and running the server. To use 
 both devices on [Tailscale](https://tailscale.com) and run `tailscale serve 8000` for an HTTPS address
 (which also enables in-app recording).
 
+### Sounds, themes and PDF
+
+- **Sounds**: each part has its own sound picker in **Channels**: synth lead, grand piano (sampled), electric
+  piano, flute, strings, vibraphone, organ, warm pad, strummed guitar, synth/electric/upright bass, and studio,
+  808 or brushes drum kits. All are levelled to the same loudness. **Room** adds dry, studio or hall reverb.
+- **Light and dark mode**: the sun/moon button in the top bar. It follows the system setting until you pick one.
+- **PDF**: **PDF ↓** (top bar, or **Export** in the side panel) engraves the current level with the parts that
+  are shown, on US Letter or A4, as a vector PDF. It is made in the browser, so it works on the phone too.
+
+Third-party files in `static/vendor` and their licenses are listed in
+[static/vendor/NOTICE.md](static/vendor/NOTICE.md).
+
 ### Design
 
 The player is styled as a radio tuned to a tonal field: the difficulty levels are bands, each part is a

@@ -7,7 +7,7 @@
   "use strict";
   const LEVELS = ["beginner", "easy", "medium", "hard", "master"];
   const LEVEL_LABEL = { beginner: "Beginner", easy: "Easy", medium: "Medium", hard: "Hard", master: "Master" };
-  const PART_COLORS = { melody: "#8fa8ff", chords: "#e9a6ff", bass: "#4fe3c1", drums: "#ff8a73" };
+  const PART_COLORS = { melody: "var(--c-melody)", chords: "var(--c-chords)", bass: "var(--c-bass)", drums: "var(--c-drums)" };
   const NOTE_NAMES_FLAT = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
   const NOTE_NAMES_SHARP = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
   const mobileQ = window.matchMedia("(max-width: 820px)");
@@ -19,7 +19,7 @@
     xml: {}, parts: {}, speed: 1, loop: { on: false, from: 1, to: 4 },
     tk: null, spans: [], measures: [], active: new Set(), nowMeasure: -1, anchorBar: null,
     toneParts: [], synths: {}, channels: {}, metro: null, metroLoop: null, renderToken: 0,
-    meters: {}, field: null, lastChordKey: null,
+    meters: {}, field: null, lastChordKey: null, bus: null, reverb: null, room: "studio", pdfTk: null,
   };
   const transport = Tone.getTransport();
   transport.PPQ = PPQ;
@@ -46,56 +46,252 @@
     return r;
   };
 
-  // ------------------------------------------------------------------ audio graph
+  // ------------------------------------------------------------------ sounds
+  // Every part can be voiced by several instruments. A voice is { play(time, ev, sec, vel), dispose(), ready }.
+  const VOICES = {
+    melody: [["lead", "Synth lead"], ["piano", "Grand piano"], ["epiano", "Electric piano"], ["flute", "Flute"], ["strings", "Strings"], ["vibes", "Vibraphone"]],
+    chords: [["keys", "Soft keys"], ["piano", "Grand piano"], ["epiano", "Electric piano"], ["organ", "Organ"], ["pad", "Warm pad"], ["guitar", "Strummed guitar"]],
+    bass: [["synth", "Synth bass"], ["electric", "Electric bass"], ["upright", "Upright bass"], ["piano", "Grand piano"]],
+    drums: [["studio", "Studio kit"], ["e808", "808 machine"], ["brushes", "Brushes"]],
+  };
+  // level trims (dB) so every sound sits at about the same loudness as the part's default
+  // (measured as RMS over the test song's Hard arrangement; plucked/struck sounds sit ~1 dB lower)
+  const TRIM = {
+    "melody/piano": 8, "melody/epiano": 10, "melody/flute": -6, "melody/strings": 9, "melody/vibes": 9,
+    "chords/epiano": 8, "chords/organ": 8, "chords/pad": 1,
+    "bass/electric": -3, "bass/piano": 8,
+    "drums/e808": -2, "drums/brushes": 5,
+  };
+  const ROOMS = { dry: { wet: 0, decay: 1 }, studio: { wet: 0.16, decay: 1.3 }, hall: { wet: 0.3, decay: 3.4 } };
+  const voiceOf = (id) => (S.parts[id] && S.parts[id].voice) || localStorage.getItem(`voice.${id}`) || (VOICES[id] || VOICES.melody)[0][0];
+
+  // Salamander Grand Piano (Alexander Holm, CC-BY 3.0): one sample every minor third, shared by all parts.
+  const PIANO_NOTES = ["C1", "Ds1", "Fs1", "A1", "C2", "Ds2", "Fs2", "A2", "C3", "Ds3", "Fs3", "A3", "C4", "Ds4", "Fs4", "A4", "C5", "Ds5", "Fs5", "A5", "C6", "Ds6", "Fs6", "A6", "C7"];
+  let pianoBuffers = null;
+  function loadPiano() {
+    if (!pianoBuffers) {
+      pianoBuffers = Promise.all(PIANO_NOTES.map(async (n) => {
+        const data = await (await api(`/static/vendor/piano/${n}.mp3`)).arrayBuffer();
+        return [n.replace("s", "#"), await Tone.getContext().decodeAudioData(data)];
+      })).then(Object.fromEntries).catch((e) => { pianoBuffers = null; toast("Couldn't load the piano: " + e.message, 5000); throw e; });
+    }
+    return pianoBuffers;
+  }
+
+  function bus() {
+    if (!S.bus) {
+      S.reverb = new Tone.Reverb({ decay: 1.3, preDelay: 0.012, wet: 0 }).toDestination();
+      S.bus = new Tone.Gain(1).connect(S.reverb);
+      setRoom(localStorage.getItem("room") || "studio", false);
+    }
+    return S.bus;
+  }
+  function setRoom(name, save = true) {
+    const r = ROOMS[name] || ROOMS.studio;
+    S.room = name in ROOMS ? name : "studio";
+    if (save) localStorage.setItem("room", S.room);
+    if (S.reverb) {
+      if (S.reverb.decay !== r.decay) S.reverb.decay = r.decay;
+      S.reverb.wet.rampTo(r.wet, 0.15);
+    }
+    document.querySelectorAll("#roomSel button").forEach((b) => b.setAttribute("aria-checked", b.dataset.room === S.room));
+  }
   function channel(id) {
-    if (!S.channels[id]) S.channels[id] = new Tone.Channel({ volume: id === "drums" ? -4 : -6 }).toDestination();
+    if (!S.channels[id]) S.channels[id] = new Tone.Channel({ volume: id === "drums" ? -4 : -6 }).connect(bus());
     return S.channels[id];
   }
-  function synthFor(id) {
-    if (S.synths[id]) return S.synths[id];
-    const ch = channel(id);
-    let s;
-    if (id === "melody") {
-      s = new Tone.PolySynth(Tone.Synth, { oscillator: { type: "fattriangle", count: 2, spread: 14 },
-        envelope: { attack: 0.012, decay: 0.25, sustain: 0.55, release: 0.25 }, volume: -4 }).connect(ch);
-    } else if (id === "chords") {
-      s = new Tone.PolySynth(Tone.Synth, { maxPolyphony: 48, oscillator: { type: "triangle" },
-        envelope: { attack: 0.004, decay: 1.4, sustain: 0.2, release: 0.9 }, volume: -10 }).connect(ch);
-    } else if (id === "bass") {
-      s = new Tone.PolySynth(Tone.MonoSynth, { oscillator: { type: "sawtooth" },
-        filter: { Q: 1.5, type: "lowpass", rolloff: -24 },
-        filterEnvelope: { attack: 0.004, decay: 0.18, sustain: 0.35, baseFrequency: 110, octaves: 2.6 },
-        envelope: { attack: 0.004, decay: 0.3, sustain: 0.65, release: 0.15 }, volume: -6 }).connect(ch);
-    } else {
-      const hpHat = new Tone.Filter(7500, "highpass").connect(ch);
-      const hpCrash = new Tone.Filter(4500, "highpass").connect(ch);
-      const bpSnare = new Tone.Filter(1800, "bandpass", -12).connect(ch);
-      s = {
-        kick: new Tone.MembraneSynth({ pitchDecay: 0.035, octaves: 6, envelope: { attack: 0.001, decay: 0.32, sustain: 0 }, volume: 2 }).connect(ch),
-        snareBody: new Tone.MembraneSynth({ pitchDecay: 0.01, octaves: 2, envelope: { attack: 0.001, decay: 0.12, sustain: 0 }, volume: -10 }).connect(ch),
-        snare: new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 0.16, sustain: 0 }, volume: -2 }).connect(bpSnare),
-        hat: new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 0.045, sustain: 0 }, volume: -8 }).connect(hpHat),
-        crash: new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 1.3, sustain: 0 }, volume: -12 }).connect(hpCrash),
-      };
+
+  function makeVoice(name, channelNode, part) {
+    const nodes = [];
+    const keep = (n) => (nodes.push(n), n);
+    const ch = keep(new Tone.Volume(TRIM[`${part}/${name}`] || 0).connect(channelNode));
+    const voice = { ready: true, dead: false, dispose() { this.dead = true; nodes.forEach((n) => n.dispose()); } };
+    const poly = (Voice, options, volume, dest = ch) => {
+      const s = keep(new Tone.PolySynth({ voice: Voice, maxPolyphony: 48, options }).connect(dest));
+      s.volume.value = volume;
+      return s;
+    };
+    const tonal = (s) => (t, ev, sec, vel) => s.triggerAttackRelease(ev.p.map(midiHz), sec, t, vel);
+    const fx = (node) => keep(node).connect(ch);
+    switch (name) {
+      // ---- melodic
+      case "lead":
+        voice.play = tonal(poly(Tone.Synth, { oscillator: { type: "fattriangle", count: 2, spread: 14 },
+          envelope: { attack: 0.012, decay: 0.25, sustain: 0.55, release: 0.25 } }, -4));
+        break;
+      case "keys":
+        voice.play = tonal(poly(Tone.Synth, { oscillator: { type: "triangle" },
+          envelope: { attack: 0.004, decay: 1.4, sustain: 0.2, release: 0.9 } }, -10));
+        break;
+      case "piano": {
+        const s = keep(new Tone.Sampler({ release: 1.1, volume: -2 }).connect(ch));
+        voice.ready = false;
+        voice.loading = loadPiano().then((bufs) => {
+          if (voice.dead) return;
+          for (const [n, b] of Object.entries(bufs)) s.add(n, b);
+          voice.ready = true;
+        });
+        voice.play = (t, ev, sec, vel) => { if (voice.ready) s.triggerAttackRelease(ev.p.map(midiHz), sec, t, vel); };
+        break;
+      }
+      case "epiano": {
+        const trem = fx(new Tone.Tremolo({ frequency: 4.2, depth: 0.22, spread: 120 }).start());
+        voice.play = tonal(poly(Tone.FMSynth, { harmonicity: 1, modulationIndex: 3.4,
+          oscillator: { type: "sine" }, modulation: { type: "sine" },
+          envelope: { attack: 0.002, decay: 1.8, sustain: 0.22, release: 0.9 },
+          modulationEnvelope: { attack: 0.002, decay: 0.45, sustain: 0.12, release: 0.6 } }, -6, trem));
+        break;
+      }
+      case "flute": {
+        const vib = fx(new Tone.Vibrato({ frequency: 5.2, depth: 0.05 }));
+        voice.play = tonal(poly(Tone.Synth, { oscillator: { type: "custom", partials: [1, 0.3, 0.1, 0.04] },
+          envelope: { attack: 0.07, decay: 0.1, sustain: 0.85, release: 0.18 } }, -7, vib));
+        break;
+      }
+      case "strings": {
+        const lp = fx(new Tone.Filter(2600, "lowpass", -12));
+        voice.play = tonal(poly(Tone.Synth, { oscillator: { type: "fatsawtooth", count: 3, spread: 18 },
+          envelope: { attack: 0.16, decay: 0.2, sustain: 0.9, release: 0.5 } }, -17, lp));
+        break;
+      }
+      case "vibes": {
+        const trem = fx(new Tone.Tremolo({ frequency: 5.5, depth: 0.35, spread: 0 }).start());
+        voice.play = tonal(poly(Tone.FMSynth, { harmonicity: 4, modulationIndex: 1.6,
+          oscillator: { type: "sine" }, modulation: { type: "sine" },
+          envelope: { attack: 0.001, decay: 2.2, sustain: 0, release: 1.2 },
+          modulationEnvelope: { attack: 0.001, decay: 0.12, sustain: 0, release: 0.2 } }, -4, trem));
+        break;
+      }
+      case "organ": {
+        const trem = fx(new Tone.Tremolo({ frequency: 6.4, depth: 0.16, spread: 90 }).start());
+        voice.play = tonal(poly(Tone.Synth, { oscillator: { type: "custom", partials: [1, 0.7, 0.45, 0.2, 0.25, 0, 0.12, 0.1] },
+          envelope: { attack: 0.006, decay: 0.05, sustain: 0.9, release: 0.06 } }, -19, trem));
+        break;
+      }
+      case "pad": {
+        const lp = fx(new Tone.Filter(1600, "lowpass", -12));
+        voice.play = tonal(poly(Tone.Synth, { oscillator: { type: "fattriangle", count: 3, spread: 30 },
+          envelope: { attack: 0.35, decay: 0.4, sustain: 0.85, release: 1.4 } }, -12, lp));
+        break;
+      }
+      case "guitar": {
+        // plucked strings can't be pooled by PolySynth: round-robin over a few, strummed low to high
+        const hp = fx(new Tone.Filter(90, "highpass"));
+        const strings = Array.from({ length: 8 }, () => keep(new Tone.PluckSynth({ attackNoise: 1.1, dampening: 3600, resonance: 0.965, volume: 4 }).connect(hp)));
+        let next = 0;
+        voice.play = (t, ev, sec, vel) => {
+          const notes = [...ev.p].sort((a, b) => a - b).slice(-6);
+          notes.forEach((m, i) => { strings[next].triggerAttack(midiHz(m), t + i * 0.014); next = (next + 1) % strings.length; });
+        };
+        break;
+      }
+      // ---- bass
+      case "synth":
+        voice.play = tonal(poly(Tone.MonoSynth, { oscillator: { type: "sawtooth" },
+          filter: { Q: 1.5, type: "lowpass", rolloff: -24 },
+          filterEnvelope: { attack: 0.004, decay: 0.18, sustain: 0.35, baseFrequency: 110, octaves: 2.6 },
+          envelope: { attack: 0.004, decay: 0.3, sustain: 0.65, release: 0.15 } }, -6));
+        break;
+      case "electric":
+        voice.play = tonal(poly(Tone.MonoSynth, { oscillator: { type: "square" },
+          filter: { Q: 0.7, type: "lowpass", rolloff: -24 },
+          filterEnvelope: { attack: 0.002, decay: 0.12, sustain: 0.3, release: 0.2, baseFrequency: 70, octaves: 2.4 },
+          envelope: { attack: 0.003, decay: 0.6, sustain: 0.5, release: 0.08 } }, -5));
+        break;
+      case "upright": {
+        const lp = fx(new Tone.Filter(1100, "lowpass", -12));
+        voice.play = tonal(poly(Tone.Synth, { oscillator: { type: "custom", partials: [1, 0.5, 0.14, 0.06] },
+          envelope: { attack: 0.008, decay: 0.9, sustain: 0.06, release: 0.25 } }, 0, lp));
+        break;
+      }
+      // ---- drum kits
+      case "e808": {
+        const bp = fx(new Tone.Filter(1700, "bandpass", -12));
+        const kit = {
+          kick: keep(new Tone.MembraneSynth({ pitchDecay: 0.08, octaves: 7, envelope: { attack: 0.001, decay: 0.85, sustain: 0, release: 0.2 }, volume: 1 }).connect(ch)),
+          clap: keep(new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 0.14, sustain: 0 }, volume: 0 }).connect(bp)),
+          hat: keep(new Tone.MetalSynth({ envelope: { attack: 0.001, decay: 0.05, release: 0.01 }, harmonicity: 5.1, modulationIndex: 32, resonance: 5500, octaves: 1.2, volume: -26 }).connect(ch)),
+          crash: keep(new Tone.MetalSynth({ envelope: { attack: 0.001, decay: 1.4, release: 0.6 }, harmonicity: 5.1, modulationIndex: 40, resonance: 4200, octaves: 1.5, volume: -28 }).connect(ch)),
+        };
+        voice.play = (t, ev, sec, vel) => {
+          for (const k of ev.k) {
+            if (k === "kick") kit.kick.triggerAttackRelease(42, 0.5, t, vel);
+            else if (k === "snare") [0, 0.011, 0.022].forEach((o, i) => kit.clap.triggerAttackRelease(i === 2 ? 0.14 : 0.01, t + o, vel));
+            else if (k === "hat") kit.hat.triggerAttackRelease(320, 0.03, t, vel);
+            else if (k === "crash") kit.crash.triggerAttackRelease(300, 1.0, t, vel);
+          }
+        };
+        break;
+      }
+      case "brushes": {
+        const lp = fx(new Tone.Filter(4500, "lowpass"));
+        const hpHat = fx(new Tone.Filter(5000, "highpass"));
+        const hpCrash = fx(new Tone.Filter(3500, "highpass"));
+        const kit = {
+          kick: keep(new Tone.MembraneSynth({ pitchDecay: 0.02, octaves: 3, envelope: { attack: 0.001, decay: 0.22, sustain: 0 }, volume: -3 }).connect(ch)),
+          snare: keep(new Tone.NoiseSynth({ noise: { type: "pink" }, envelope: { attack: 0.012, decay: 0.3, sustain: 0 }, volume: -4 }).connect(lp)),
+          hat: keep(new Tone.NoiseSynth({ noise: { type: "pink" }, envelope: { attack: 0.004, decay: 0.06, sustain: 0 }, volume: -10 }).connect(hpHat)),
+          crash: keep(new Tone.NoiseSynth({ noise: { type: "pink" }, envelope: { attack: 0.01, decay: 1.6, sustain: 0 }, volume: -14 }).connect(hpCrash)),
+        };
+        voice.play = (t, ev, sec, vel) => {
+          for (const k of ev.k) {
+            if (k === "kick") kit.kick.triggerAttackRelease(55, 0.2, t, vel);
+            else if (k === "snare") kit.snare.triggerAttackRelease(0.25, t, vel);
+            else if (k === "hat") kit.hat.triggerAttackRelease(0.05, t, vel);
+            else if (k === "crash") kit.crash.triggerAttackRelease(1.2, t, vel);
+          }
+        };
+        break;
+      }
+      default: { // "studio" kit
+        const hpHat = fx(new Tone.Filter(7500, "highpass"));
+        const hpCrash = fx(new Tone.Filter(4500, "highpass"));
+        const bpSnare = fx(new Tone.Filter(1800, "bandpass", -12));
+        const kit = {
+          kick: keep(new Tone.MembraneSynth({ pitchDecay: 0.035, octaves: 6, envelope: { attack: 0.001, decay: 0.32, sustain: 0 }, volume: 2 }).connect(ch)),
+          snareBody: keep(new Tone.MembraneSynth({ pitchDecay: 0.01, octaves: 2, envelope: { attack: 0.001, decay: 0.12, sustain: 0 }, volume: -10 }).connect(ch)),
+          snare: keep(new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 0.16, sustain: 0 }, volume: -2 }).connect(bpSnare)),
+          hat: keep(new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 0.045, sustain: 0 }, volume: -8 }).connect(hpHat)),
+          crash: keep(new Tone.NoiseSynth({ noise: { type: "white" }, envelope: { attack: 0.001, decay: 1.3, sustain: 0 }, volume: -12 }).connect(hpCrash)),
+        };
+        voice.play = (t, ev, sec, vel) => {
+          for (const k of ev.k) {
+            if (k === "kick") kit.kick.triggerAttackRelease(48, 0.2, t, vel);
+            else if (k === "snare") { kit.snare.triggerAttackRelease(0.12, t, vel); kit.snareBody.triggerAttackRelease(190, 0.08, t, vel * 0.7); }
+            else if (k === "hat") kit.hat.triggerAttackRelease(0.04, t, vel);
+            else if (k === "crash") kit.crash.triggerAttackRelease(1.0, t, vel);
+          }
+        };
+      }
     }
-    S.synths[id] = s;
-    return s;
+    return voice;
+  }
+  function synthFor(id) {
+    if (!S.synths[id]) S.synths[id] = makeVoice(voiceOf(id), channel(id), id);
+    return S.synths[id];
+  }
+  async function setVoice(id, name, audition = true) {
+    const st = S.parts[id];
+    if (st) st.voice = name;
+    localStorage.setItem(`voice.${id}`, name);
+    const old = S.synths[id];
+    delete S.synths[id];
+    if (old) setTimeout(() => old.dispose(), 1500);   // let ringing notes finish
+    const v = synthFor(id);
+    if (v.loading) { toast("Loading piano samples…"); await v.loading.catch(() => null); if (v.ready) toast("Piano ready"); }
+    if (audition && transport.state !== "started" && v.ready && !v.dead) {
+      try { await Tone.start(); } catch (_) { /* needs a gesture */ }
+      const t = Tone.now() + 0.05;
+      const demo = { melody: [[72], [76], [79]], chords: [[60, 64, 67, 72]], bass: [[36], [43], [36]] }[id];
+      if (demo) demo.forEach((p, i) => v.play(t + i * 0.22, { p }, id === "chords" ? 0.9 : 0.2, 0.75));
+      else ["kick", "hat", "snare", "hat"].forEach((k, i) => v.play(t + i * 0.2, { k: [k] }, 0.1, 0.8));
+    }
   }
   function playEvent(id, time, ev) {
-    const sec = (ev.d * 60) / (baseBpm() * S.speed);
+    const sec = Math.max(0.05, ((ev.d * 60) / (baseBpm() * S.speed)) * 0.95);
     const vel = Math.max(0.15, Math.min(1, ev.v || 0.7));
     Tone.getDraw().schedule(() => bumpMeter(id, vel), time);
-    const s = synthFor(id);
-    if (id === "drums") {
-      for (const k of ev.k) {
-        if (k === "kick") s.kick.triggerAttackRelease(48, 0.2, time, vel);
-        else if (k === "snare") { s.snare.triggerAttackRelease(0.12, time, vel); s.snareBody.triggerAttackRelease(190, 0.08, time, vel * 0.7); }
-        else if (k === "hat") s.hat.triggerAttackRelease(0.04, time, vel);
-        else if (k === "crash") s.crash.triggerAttackRelease(1.0, time, vel);
-      }
-    } else {
-      s.triggerAttackRelease(ev.p.map(midiHz), Math.max(0.05, sec * 0.95), time, vel);
-    }
+    synthFor(id).play(time, ev, sec, vel);
   }
   function buildPlayback() {
     S.toneParts.forEach((p) => p.dispose());
@@ -165,6 +361,8 @@
     await Tone.start();
     setupMetronome();
     if (transport.state === "started") { transport.pause(); setPlaying(false); return; }
+    const loading = lv().parts.map((p) => synthFor(p.id).loading).filter(Boolean);
+    if (loading.length) { toast("Loading piano samples…"); await Promise.all(loading).catch(() => null); }
     const t = transport.ticks;
     if (S.loop.on && (t < barStartTicks(S.loop.from) || t >= barStartTicks(S.loop.to + 1))) transport.ticks = barStartTicks(S.loop.from);
     if (t >= endTicks()) transport.ticks = 0;
@@ -401,7 +599,7 @@
     renderParts();
     renderPoly();
     buildField();
-    $("downloadXml").href = `/api/pieces/${S.pieceId}/${l}.musicxml`;
+    document.querySelectorAll(".xml-link").forEach((a) => (a.href = `/api/pieces/${S.pieceId}/${l}.musicxml`));
     transport.ticks = Math.round(perform(q) * PPQ);
     await render();
     if (playing) { transport.start("+0.05"); }
@@ -427,12 +625,17 @@
         <button class="ibtn ${st.play ? "" : "off"}" data-a="play" title="Play" aria-label="Play ${id}" aria-pressed="${st.play}">${ICON.spk}</button>
         <button class="ibtn solo ${st.solo ? "on" : ""}" data-a="solo" title="Solo" aria-label="Solo ${id}" aria-pressed="${st.solo}">S</button></div>
         <div class="meter"><i></i></div>
-        <input class="vol" type="range" min="-30" max="6" step="1" value="${st.vol}" aria-label="${id} volume">`;
+        <div class="part-bottom">
+          <select class="voice" aria-label="${id} sound">${(VOICES[id] || VOICES.melody).map(([v, label]) =>
+            `<option value="${v}"${v === voiceOf(id) ? " selected" : ""}>${label}</option>`).join("")}</select>
+          <input class="vol" type="range" min="-30" max="6" step="1" value="${st.vol}" aria-label="${id} volume">
+        </div>`;
       S.meters[id] = { el: div.querySelector(".meter"), level: 0, shown: -1 };
       div.querySelector('[data-a="show"]').onclick = () => { st.show = !st.show; renderParts(); render(); };
       div.querySelector('[data-a="play"]').onclick = () => { st.play = !st.play; renderParts(); applyMix(); };
       div.querySelector('[data-a="solo"]').onclick = () => { st.solo = !st.solo; renderParts(); applyMix(); };
-      div.querySelector("input").oninput = (e) => { st.vol = +e.target.value; applyMix(); };
+      div.querySelector(".vol").oninput = (e) => { st.vol = +e.target.value; applyMix(); };
+      div.querySelector(".voice").onchange = (e) => setVoice(id, e.target.value);
       box.appendChild(div);
     }
   }
@@ -476,7 +679,7 @@
   const fifthIdx = (pc) => (pc * 7) % 12;              // C=0, G=1, D=2 ...
   const MAJ_R = 96, MIN_R = 62;
   const nodePos = (idx, r) => { const a = (-90 + idx * 30) * Math.PI / 180; return [r * Math.cos(a), r * Math.sin(a)]; };
-  const hue = (idx) => `hsl(${(idx * 30 + 20) % 360} 80% 66%)`;
+  const hue = (idx) => `hsl(${(idx * 30 + 20) % 360} var(--node-s) var(--node-l))`;
   function chordNode(c) {
     if (!c) return null;
     const minor = c.quality === "min" || c.quality === "min7" || c.quality === "dim";
@@ -535,7 +738,7 @@
           g.classList.add("key");
           el("circle", { r: base + 6 + sh * 8, class: "halo" }, g);
         }
-        el("circle", { r: base + sh * 8, class: "dot", fill: hue(i), "fill-opacity": (0.12 + 0.75 * sh).toFixed(3) }, g);
+        el("circle", { r: base + sh * 8, class: "dot", style: `fill:${hue(i)}`, "fill-opacity": (0.12 + 0.75 * sh).toFixed(3) }, g);
         el("text", {}, g).textContent = names[pc] + (minor ? "m" : "");
         S.field.nodes[key] = { g, x, y, i };
       }
@@ -710,6 +913,137 @@
     return new Blob([buf], { type: "audio/wav" });
   }
 
+  // ------------------------------------------------------------------ PDF export
+  // Verovio engraves the shown parts onto real pages; svg2pdf draws each page into jsPDF as vectors.
+  // The Leipzig music font is embedded so chord-symbol accidentals and tempo notes come out right.
+  const loadScript = (src) => new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = res; s.onerror = () => rej(new Error(`couldn't load ${src}`));
+    document.head.appendChild(s);
+  });
+  let pdfLibs = null;
+  function loadPdfLibs() {
+    if (!pdfLibs) {
+      pdfLibs = (async () => {
+        await loadScript("/static/vendor/jspdf.umd.min.js");
+        await loadScript("/static/vendor/svg2pdf.umd.min.js");
+        const bytes = new Uint8Array(await (await api("/static/vendor/fonts/Leipzig.ttf")).arrayBuffer());
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        return btoa(bin);
+      })().catch((e) => { pdfLibs = null; throw e; });
+    }
+    return pdfLibs;
+  }
+  // the PDF's built-in Times font only covers Western European characters
+  const pdfSafe = (s) => s.replace(/♭/g, "b").replace(/♯/g, "#").replace(/[^\x20-\xFF–—‘’“”…]/g, "").trim();
+  const PAPER = { letter: { mm: [215.9, 279.4], label: "US Letter" }, a4: { mm: [210, 297], label: "A4" } };
+  const defaultPaper = () => localStorage.getItem("paper") || (/^en-(US|CA)|^es-(MX|US)|^fil/.test(navigator.language) ? "letter" : "a4");
+  async function exportPdf() {
+    if (!S.score || !S.tk) return toast("Open a piece first");
+    const btns = document.querySelectorAll(".pdf-btn");
+    btns.forEach((b) => (b.disabled = true));
+    toast("Engraving PDF…", 20000);
+    try {
+      const font = await loadPdfLibs();
+      let xml = S.xml[S.level];
+      if (!xml) xml = S.xml[S.level] = await (await api(`/api/pieces/${S.pieceId}/${S.level}.musicxml`)).text();
+      const data = filteredXml(xml);
+      if (!data) throw new Error("all parts are hidden");
+      const doc = new DOMParser().parseFromString(data, "application/xml");
+      doc.querySelectorAll("work-title, movement-title, creator, credit-words").forEach((n) => (n.textContent = pdfSafe(n.textContent)));
+      // page header: Verovio engraves MusicXML <credit>s (title, level, credit line)
+      const title = pdfSafe(S.score.title || "Untitled") || "Untitled";
+      doc.querySelectorAll("score-partwise > credit").forEach((c) => c.remove());
+      const credit = (type, text, size, justify, valign) => {
+        const c = doc.createElement("credit"); c.setAttribute("page", "1");
+        const t = doc.createElement("credit-type"); t.textContent = type; c.appendChild(t);
+        const w = doc.createElement("credit-words"); w.textContent = text;
+        for (const [k, v] of Object.entries({ "font-size": size, justify, valign })) w.setAttribute(k, v);
+        c.appendChild(w);
+        doc.querySelector("score-partwise").insertBefore(c, doc.querySelector("part-list"));
+      };
+      credit("title", title, "22", "center", "top");
+      credit("subtitle", `${LEVEL_LABEL[S.level]} level`, "13", "center", "top");
+      credit("composer", "transcribed by HowsItGo?", "10", "right", "bottom");
+      const paper = $("paperSel").value in PAPER ? $("paperSel").value : "letter";
+      const [wMm, hMm] = PAPER[paper].mm;
+      const zoom = 0.72;                      // Verovio units are 1/10 mm at scale 100; 0.72 → ~5.2 mm staves
+      const u = (mm) => Math.round((mm * 10) / zoom);
+      const tk = S.pdfTk || (S.pdfTk = new verovio.toolkit());
+      tk.setOptions({
+        pageWidth: u(wMm), pageHeight: u(hMm), scale: 100, adjustPageHeight: false, svgViewBox: true,
+        breaks: "auto", header: "auto", footer: "none", justifyVertically: false,
+        pageMarginLeft: u(13), pageMarginRight: u(13), pageMarginTop: u(12), pageMarginBottom: u(16),
+        spacingSystem: 12, mnumInterval: 0,
+      });
+      tk.loadData(new XMLSerializer().serializeToString(doc));
+      const pages = tk.getPageCount();
+      const pdf = new jspdf.jsPDF({ unit: "pt", format: paper, compress: true });
+      pdf.addFileToVFS("Leipzig.ttf", font);
+      for (const style of ["normal", "bold", "italic", "bolditalic"]) pdf.addFont("Leipzig.ttf", "Leipzig", style);
+      const W = pdf.internal.pageSize.getWidth(), H = pdf.internal.pageSize.getHeight();
+      // svg2pdf reads computed styles, so each page is laid out (invisibly) in the document
+      const stage = document.createElement("div");
+      stage.style.cssText = "position:fixed;left:-10000px;top:0;width:800px;visibility:hidden;color:#000;fill:#000";
+      document.body.appendChild(stage);
+      try {
+        for (let i = 1; i <= pages; i++) {
+          if (i > 1) pdf.addPage(paper);
+          stage.innerHTML = tk.renderToSVG(i);
+          const svg = stage.querySelector("svg");
+          svg.querySelectorAll("style").forEach((st) => (st.textContent = st.textContent.replace(/@font-face\s*\{[^}]*\}/g, "")));
+          // the inner scaling <svg> has only a viewBox; give it the page's size explicitly for svg2pdf
+          const [, , vw, vh] = svg.getAttribute("viewBox").split(/\s+/).map(Number);
+          svg.setAttribute("width", vw); svg.setAttribute("height", vh);
+          svg.querySelectorAll(":scope > svg").forEach((inner) => { inner.setAttribute("width", vw); inner.setAttribute("height", vh); });
+          await pdf.svg(svg, { x: 0, y: 0, width: W, height: H });
+          pdf.setFont("helvetica", "normal"); pdf.setFontSize(8); pdf.setTextColor(130);
+          pdf.text(`${title} · ${LEVEL_LABEL[S.level]} · page ${i} of ${pages}`, W / 2, H - 22, { align: "center" });
+          pdf.text("HowsItGo?", W - 36, H - 22, { align: "right" });
+        }
+      } finally { stage.remove(); }
+      pdf.setProperties({ title: `${title} (${LEVEL_LABEL[S.level]})`, creator: "HowsItGo?", subject: "Sheet music" });
+      const name = `${title.replace(/[\\/:*?"<>|]+/g, "").slice(0, 80) || "score"} - ${LEVEL_LABEL[S.level]}.pdf`;
+      const blob = pdf.output("blob");
+      const file = new File([blob], name, { type: "application/pdf" });
+      if (mobileQ.matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: name }).catch(() => null);
+      } else {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob); a.download = name;
+        document.body.appendChild(a); a.click();
+        setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 10000);
+      }
+      toast(`PDF ready: ${pages} page${pages > 1 ? "s" : ""}`);
+      S.lastPdf = { pages, bytes: blob.size, name };
+    } catch (e) {
+      toast("PDF export failed: " + e.message, 5000);
+      throw e;
+    } finally {
+      btns.forEach((b) => (b.disabled = false));
+    }
+  }
+
+  // ------------------------------------------------------------------ theme
+  const themeQ = window.matchMedia("(prefers-color-scheme: light)");
+  function applyTheme(t) {
+    document.documentElement.dataset.theme = t;
+    document.querySelector('meta[name="theme-color"]').setAttribute("content", t === "light" ? "#f3eee2" : "#070a12");
+    const b = $("themeBtn");
+    b.setAttribute("aria-label", t === "light" ? "Switch to dark mode" : "Switch to light mode");
+    b.title = b.getAttribute("aria-label");
+  }
+  function setupTheme() {
+    applyTheme(localStorage.getItem("theme") || (themeQ.matches ? "light" : "dark"));
+    $("themeBtn").onclick = () => {
+      const t = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+      localStorage.setItem("theme", t);
+      applyTheme(t);
+    };
+    themeQ.addEventListener("change", () => { if (!localStorage.getItem("theme")) applyTheme(themeQ.matches ? "light" : "dark"); });
+  }
+
   // ------------------------------------------------------------------ wiring
   function placeConsoleExtra() {
     const extra = $("consoleExtra");
@@ -722,7 +1056,13 @@
     $("ctlBtn").setAttribute("aria-expanded", open);
   }
   function wire() {
+    setupTheme();
     buildDial();
+    document.querySelectorAll(".pdf-btn").forEach((b) => (b.onclick = () => exportPdf().catch(() => null)));
+    $("paperSel").value = defaultPaper();
+    $("paperSel").onchange = (e) => localStorage.setItem("paper", e.target.value);
+    document.querySelectorAll("#roomSel button").forEach((b) => (b.onclick = () => { bus(); setRoom(b.dataset.room); }));
+    setRoom(localStorage.getItem("room") || "studio", false);
     placeConsoleExtra();
     mobileQ.addEventListener("change", () => { placeConsoleExtra(); setDrawer(false); render(); });
     $("ctlBtn").onclick = () => setDrawer(!$("side").classList.contains("open"));
@@ -770,4 +1110,5 @@
   };
   if (verovio.module.calledRun) start(); else verovio.module.onRuntimeInitialized = start;
   window.__app = S; // for debugging in the console
+  S.debug = { makeVoice, VOICES, loadPiano };
 })();

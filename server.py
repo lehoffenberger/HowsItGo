@@ -80,6 +80,19 @@ async def require_key(request: Request, call_next):
     return HTMLResponse(LOCKED_PAGE, status_code=401)
 
 
+APP_FILES = ("/", "/static/app.js", "/static/style.css", "/static/index.html", "/static/manifest.webmanifest")
+
+
+@app.middleware("http")
+async def revalidate_app_files(request: Request, call_next):
+    """The app's own files change between versions: make browsers (and home-screen apps) check for a
+    new copy each time. Unchanged files still come back as a cheap 304. Vendored libraries stay cached."""
+    resp = await call_next(request)
+    if request.url.path in APP_FILES:
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 def piece_dir(pid: str) -> str:
     if not ID_RE.match(pid):
         raise HTTPException(404, "no such piece")
