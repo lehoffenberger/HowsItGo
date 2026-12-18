@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Audio to Sheet</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22%3E%3Crect width=%22100%22 height=%22100%22 rx=%2224%22 fill=%22%231d1f24%22/%3E%3Ctext x=%2250%22 y=%2272%22 font-size=%2264%22 text-anchor=%22middle%22 fill=%22white%22%3E%E2%99%AA%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/vendor/Tone.js"></script>
+  <script src="/static/vendor/verovio-toolkit-wasm.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="logo">♪</span> Audio to Sheet</div>
+    <select id="pieceSelect" aria-label="Piece"></select>
+    <button id="newBtn" class="primary">+ New transcription</button>
+    <div class="spacer"></div>
+    <a id="downloadXml" class="ghost" href="#" download>Download MusicXML</a>
+  </header>
+
+  <div class="transport" id="transport">
+    <button id="playBtn" class="round" title="Play / pause (space)" aria-label="Play">
+      <svg viewBox="0 0 24 24" class="icon-play"><path d="M7 4.5v15l13-7.5z"/></svg>
+      <svg viewBox="0 0 24 24" class="icon-pause"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>
+    </button>
+    <button id="stopBtn" class="round small" title="Back to start" aria-label="Back to start">
+      <svg viewBox="0 0 24 24"><path d="M6 5h3v14H6zM20 5v14L9 12z"/></svg>
+    </button>
+    <div class="pos">
+      <div class="pos-bar" id="posBar">Bar 1</div>
+      <div class="pos-beat" id="posBeat">beat 1</div>
+    </div>
+    <div class="chordnow" id="chordNow" title="Current chord">–</div>
+    <div class="speed">
+      <label for="speed">Speed</label>
+      <input id="speed" type="range" min="25" max="150" step="5" value="100">
+      <span id="speedLabel">100% · 120 bpm</span>
+    </div>
+    <label class="toggle"><input type="checkbox" id="metro"> Metronome</label>
+    <div class="levels" id="levels" role="radiogroup" aria-label="Difficulty"></div>
+  </div>
+
+  <main>
+    <aside class="side">
+      <section>
+        <h3>Parts</h3>
+        <div id="partsList"></div>
+      </section>
+      <section>
+        <h3>Loop</h3>
+        <div class="loop-row">
+          <label class="toggle"><input type="checkbox" id="loopOn"> Repeat bars</label>
+        </div>
+        <div class="loop-row">
+          <input type="number" id="loopFrom" min="1" value="1" aria-label="Loop from bar"> to
+          <input type="number" id="loopTo" min="1" value="4" aria-label="Loop to bar">
+        </div>
+        <div class="loop-row">
+          <label class="toggle"><input type="checkbox" id="rampOn"> Speed up each repeat</label>
+        </div>
+        <div class="loop-row ramp" id="rampRow">
+          +<input type="number" id="rampStep" min="1" max="25" value="5">% until
+          <input type="number" id="rampMax" min="30" max="150" value="100">%
+        </div>
+        <p class="hint">Click a bar to jump there. Shift-click a bar to set the loop range.</p>
+      </section>
+      <section>
+        <h3>Polyrhythms</h3>
+        <div id="polyList" class="poly"></div>
+      </section>
+      <section>
+        <h3>About this piece</h3>
+        <dl id="info" class="info"></dl>
+      </section>
+    </aside>
+    <div class="score-wrap" id="scoreWrap">
+      <div id="empty" class="empty">
+        <h2>Turn a recording into sheet music</h2>
+        <p>Upload a file, paste a link or record from your microphone. You'll get five arrangements,
+          from <b>Beginner</b> to <b>Master</b>, with melody, chords, bass and drums.</p>
+        <button class="primary" onclick="document.getElementById('newBtn').click()">+ New transcription</button>
+      </div>
+      <div id="score" class="score"></div>
+    </div>
+  </main>
+
+  <dialog id="newDlg">
+    <form method="dialog" id="newForm">
+      <h2>New transcription</h2>
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" data-tab="upload">Upload</button>
+        <button type="button" class="tab" data-tab="link">Link</button>
+        <button type="button" class="tab" data-tab="record">Record</button>
+      </div>
+      <div class="tabpane" data-pane="upload">
+        <label class="drop" id="drop">
+          <input type="file" id="fileInput" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aiff">
+          <span id="dropText">Drop an audio file here, or click to choose</span>
+        </label>
+      </div>
+      <div class="tabpane hidden" data-pane="link">
+        <input type="url" id="urlInput" placeholder="https://example.com/song.mp3">
+        <p class="hint">Direct links to audio files work out of the box. Other pages need yt-dlp + ffmpeg
+          installed, and only for audio you have the right to download.</p>
+      </div>
+      <div class="tabpane hidden" data-pane="record">
+        <div class="rec">
+          <button type="button" id="recBtn" class="rec-btn">● Record</button>
+          <span id="recTime">0:00</span>
+        </div>
+        <p class="hint">Records from your microphone. Stop when you're done, then press Transcribe.</p>
+      </div>
+      <label class="field">Title <input id="titleInput" placeholder="(optional)"></label>
+      <label class="field">Engine
+        <select id="engineInput">
+          <option value="auto">Best quality (Demucs + Basic Pitch + CREPE)</option>
+          <option value="classic">Classic signal processing (FFT/CQT, faster, rougher)</option>
+        </select>
+      </label>
+      <label class="field">Time signature
+        <select id="meterInput">
+          <option value="">Detect automatically</option>
+          <option value="4">4/4 (or 2/4)</option>
+          <option value="3">3/4</option>
+        </select>
+      </label>
+      <div class="jobs" id="jobs"></div>
+      <div class="dlg-actions">
+        <button type="button" id="cancelNew" class="ghost">Close</button>
+        <button type="button" id="submitNew" class="primary">Transcribe</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

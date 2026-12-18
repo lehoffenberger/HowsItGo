@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+out/
+library/
+tests/data/
+.DS_Store

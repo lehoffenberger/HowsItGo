@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 170" font-family="system-ui, sans-serif" font-size="13">
+  <defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8z" fill="#888"/></marker></defs>
+  <rect width="860" height="170" fill="#fff"/>
+  <g fill="#f4f2ee" stroke="#c9c5bd">
+    <rect x="10" y="60" width="110" height="50" rx="8"/><rect x="150" y="60" width="120" height="50" rx="8"/>
+    <rect x="300" y="10" width="150" height="34" rx="8"/><rect x="300" y="50" width="150" height="34" rx="8"/>
+    <rect x="300" y="90" width="150" height="34" rx="8"/><rect x="300" y="130" width="150" height="34" rx="8"/>
+    <rect x="480" y="60" width="130" height="50" rx="8"/><rect x="640" y="60" width="100" height="50" rx="8"/>
+    <rect x="765" y="60" width="85" height="50" rx="8"/>
+  </g>
+  <g fill="#1d1f24" text-anchor="middle">
+    <text x="65" y="82">audio</text><text x="65" y="99" fill="#6b6f78" font-size="11">file · link · mic</text>
+    <text x="210" y="82">separate</text><text x="210" y="99" fill="#6b6f78" font-size="11">Demucs / HPSS</text>
+    <text x="375" y="32">melody: CREPE / pYIN</text><text x="375" y="72">chords: Basic Pitch / CQT</text>
+    <text x="375" y="112">bass: pitch tracking</text><text x="375" y="152">drums: NMF</text>
+    <text x="545" y="82">beat grid, key,</text><text x="545" y="99">chords, tuplets</text>
+    <text x="690" y="82">5 levels</text><text x="690" y="99" fill="#6b6f78" font-size="11">arrange</text>
+    <text x="807" y="82">player</text><text x="807" y="99" fill="#6b6f78" font-size="11">MusicXML</text>
+  </g>
+  <g stroke="#888" fill="none" marker-end="url(#a)">
+    <path d="M120 85 H148"/><path d="M270 85 L298 27"/><path d="M270 85 L298 67"/><path d="M270 85 L298 107"/><path d="M270 85 L298 147"/>
+    <path d="M450 27 L478 80"/><path d="M450 67 L478 82"/><path d="M450 107 L478 88"/><path d="M450 147 L478 92"/>
+    <path d="M610 85 H638"/><path d="M740 85 H763"/>
+  </g>
+</svg>

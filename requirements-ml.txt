@@ -1,0 +1,5 @@
+# Optional models used by the default "auto" engine. Without them the classic DSP engine is used.
+demucs>=4.1
+basic-pitch>=0.4
+torchcrepe
+setuptools<81   # basic-pitch's resampy dependency still imports pkg_resources

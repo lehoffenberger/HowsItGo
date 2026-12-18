@@ -1,0 +1,8 @@
+numpy
+scipy
+librosa>=0.10,<1
+soundfile
+music21>=9
+fastapi
+uvicorn[standard]
+python-multipart
