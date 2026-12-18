@@ -1,4 +1,4 @@
-/* Audio to Sheet: player.
+/* HowsItGo?: player.
  *   Verovio renders MusicXML -> SVG and gives a timemap (note ids with on/off in quarter notes).
  *   Tone.js plays every part from score.json on a transport measured in ticks, so changing the
  *   speed (transport bpm) keeps everything in sync, and loop points are just bar boundaries.

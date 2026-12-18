@@ -42,7 +42,7 @@ def fetch_url(url: str, dest_dir: str, log: Callable[[str], None] = print) -> st
     os.makedirs(dest_dir, exist_ok=True)
     if ext in AUDIO_EXTS:
         out = os.path.join(dest_dir, "source" + ext)
-        req = urllib.request.Request(url, headers={"User-Agent": "audio-to-sheet/0.1"})
+        req = urllib.request.Request(url, headers={"User-Agent": "HowsItGo/0.1"})
         with urllib.request.urlopen(req, timeout=60) as r, open(out, "wb") as f:
             total = 0
             while chunk := r.read(1 << 16):

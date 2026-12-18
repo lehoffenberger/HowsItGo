@@ -1,4 +1,6 @@
-# Audio to Sheet
+# HowsItGo?
+
+*"How's it go?"* — play it a song and it shows you how it goes.
 
 Turn a recording into sheet music at five difficulty levels — **Beginner, Easy, Medium, Hard, Master** —
 with separate **melody, piano/chords, bass and drum** parts, then practice with a player that highlights

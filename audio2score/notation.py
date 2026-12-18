@@ -141,7 +141,7 @@ def to_musicxml(lv: dict, analysis: dict, path: str) -> None:
     sc.metadata = metadata.Metadata()
     sc.metadata.title = analysis.get("title", "Transcription")
     sc.metadata.movementName = f"{LEVEL_TITLES[lv['level']]} level"
-    sc.metadata.composer = "transcribed by audio-to-sheet"
+    sc.metadata.composer = "transcribed by HowsItGo?"
 
     first = True
     harmony_parts = {"melody", "chords"}

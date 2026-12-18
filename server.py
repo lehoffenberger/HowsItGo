@@ -26,7 +26,7 @@ LIB = os.path.join(ROOT, "library")
 STATIC = os.path.join(ROOT, "static")
 os.makedirs(LIB, exist_ok=True)
 
-app = FastAPI(title="audio-to-sheet")
+app = FastAPI(title="HowsItGo?")
 jobs: "queue.Queue[tuple[str, dict]]" = queue.Queue()
 ID_RE = re.compile(r"^[0-9a-z]{12}$")
 LEVEL_RE = re.compile(r"^(master|hard|medium|easy|beginner)$")
