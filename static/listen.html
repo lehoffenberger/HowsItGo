@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>HowsItGo? Live key &amp; chords</title>
+  <meta name="theme-color" content="#070a12">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
+  <script>
+    document.documentElement.dataset.theme = localStorage.getItem("theme") ||
+      (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+  </script>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/field.js" defer></script>
+  <script src="/static/listen.js" defer></script>
+</head>
+<body class="listen-page">
+  <div class="starfield" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <a class="brand" href="/" title="Back to the player">
+      <svg class="brand-mark" viewBox="-20 -20 40 40" aria-hidden="true">
+        <circle r="17" class="ring-signal"/><circle r="11.5" class="ring"/>
+        <g class="tones"></g><circle r="3.4" class="core"/>
+      </svg>
+      <div class="brand-text"><span class="wordmark">HowsItGo?</span><span class="tagline">live key &amp; chords</span></div>
+    </a>
+    <div class="spacer"></div>
+    <a class="link" href="/">Player ↗</a>
+    <button id="themeBtn" class="theme-btn" type="button" aria-label="Switch theme">
+      <svg viewBox="0 0 24 24" class="i-moon" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
+      <svg viewBox="0 0 24 24" class="i-sun" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
+    </button>
+  </header>
+
+  <main class="listen">
+    <div class="listen-left">
+      <section class="panel listen-hero">
+        <h1 class="listen-title">Live key &amp; chords</h1>
+        <button id="micBtn" class="tune-in big mic-btn" type="button" title="Listen with the microphone (space)">
+          <span class="mic-dot" aria-hidden="true"></span><span class="lbl">Listen</span>
+        </button>
+        <div class="lvl" id="lvl" aria-hidden="true"><i></i></div>
+        <p class="hint" id="status">Play or sing near the microphone. The key shows up after a few seconds; chords follow as they change.</p>
+        <label class="drop small" id="drop">
+          <input type="file" id="fileIn" accept="audio/*,video/*,.m4a,.mp3,.wav,.flac,.ogg,.aiff,.aac,.caf">
+          <span>…or drop a recording to read its key and chords</span>
+        </label>
+      </section>
+
+      <section class="panel key-card" id="keyCard">
+        <h3>Key</h3>
+        <div class="key-name waiting" id="keyName">Not listening yet</div>
+        <div class="conf" id="keyConf" title="How sure"><i></i></div>
+        <div class="key-alt" id="keyAlt"></div>
+      </section>
+
+      <section class="panel chord-card">
+        <h3>Chord</h3>
+        <div class="chord-big"><span id="chordNow">—</span><span class="roman" id="chordRoman"></span></div>
+        <div class="chord-trail" id="chordTrail"></div>
+      </section>
+    </div>
+
+    <div class="listen-right">
+      <section class="panel field-panel">
+        <h3>Tonal field</h3>
+        <svg id="tonalField" class="tonal-field" viewBox="-130 -130 260 260" role="img" aria-label="Circle of fifths showing the key and current chord"></svg>
+      </section>
+      <section class="panel">
+        <h3>Chords heard</h3>
+        <ol class="chord-share" id="chordShare"></ol>
+        <p class="hint">Everything runs on this device; nothing is uploaded. Roman numerals are relative to the key.</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

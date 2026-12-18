@@ -37,7 +37,7 @@ def _drop_duplicates(acc: list[Note], line: list[Note]) -> list[Note]:
 
 
 def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = None,
-            max_seconds: float = 12 * 60, meter: int | None = None, progress: Progress = _noop) -> dict:
+            max_seconds: float = 12 * 60, meter: str | int | None = None, progress: Progress = _noop) -> dict:
     """engine: 'auto' (use ML models when installed) or 'classic' (pure DSP: HPSS, pYIN, CQT, NMF)."""
     t0 = time.time()
     os.makedirs(out_dir, exist_ok=True)
@@ -141,9 +141,11 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
     firsts = [n.onset for n in melody[:3] + bass[:3] + acc[:3]] + [h["t"] for h in hits[:3]]
     first_onset = min(firsts) if firsts else 0.0
     low_ok = separated and (level["drums"] + level["bass"]) > 0.15
+    lines = {"melody": [(n.onset, n.offset - n.onset) for n in melody],
+             "bass": [(n.onset, n.offset - n.onset) for n in bass]}
     grid = rhythm.estimate_grid(y, sr, first_onset, y_low=stems["drums"] + stems["bass"] if low_ok else None,
                                 y_harm=stems["other"] + stems["bass"] if separated else stems["other"],
-                                meter=meter, log=log)
+                                meter=meter, notes=lines, log=log)
     anchor = [h["t"] for h in hits if h["drum"] in ("kick", "snare") and h["vel"] > 0.4] or \
              [n.onset for n in bass] or [n.onset for n in acc]
     grid = rhythm.calibrate_phase(grid, np.asarray(anchor), log)
@@ -151,18 +153,24 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
     step = float(np.median(np.diff(grid.times)))
     bpb = grid.beats_per_bar
     while len(grid.times) > 3 * bpb and grid.times[bpb] <= first_onset + 0.3 * step:
-        grid = rhythm.BeatGrid(grid.times[bpb:], bpb, grid.bpm)
+        grid = rhythm.BeatGrid(grid.times[bpb:], bpb, grid.bpm, grid.compound)
     progress("chords", 0.88, "key and chords")
     harm_mix = (stems["other"] + 0.6 * stems["bass"]) if separated else stems["other"]
-    chroma = harmony.beat_chroma(harm_mix, sr, grid.times)
+    hf = harmony.harmony_frames(harm_mix, sr)
+    chroma, energy = harmony.pool_frames(hf, grid.times)
     key_profile = chroma.sum(axis=1) if chroma.size else np.ones(12)
     key_profile = key_profile / (key_profile.sum() or 1.0)
     # The tune says a lot about the key, and with little accompaniment (a cappella, voice memos) it is
     # nearly all there is. Use the notes' own pitch classes (from f0, so no overtone bias towards the
     # fifth, which chroma of a voice has), weighted by duration.
+    # Only lines that were pitch-tracked count: a melody taken from the top of the accompaniment is
+    # already in the chroma, and counting it twice tips e.g. Ab major over to Ab minor.
     tune = np.zeros(12)
-    for n in melody + bass:
-        tune[n.midi % 12] += (n.offset - n.onset) * (0.5 if n in bass else 1.0)
+    for line, w_line in ((melody, 1.0), (bass, 0.5)):
+        if line is melody and "melody" not in curves or line is bass and "bass" not in curves:
+            continue
+        for n in line:
+            tune[n.midi % 12] += (n.offset - n.onset) * w_line
     if tune.sum() > 0:
         accomp = level["other"] + level["bass"] if separated else 1.0
         w = 0.4 if accomp > 0.3 else 1.0 if accomp > 0.1 else 3.0
@@ -178,22 +186,8 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
         (t_, f_, _, e_), y_ = curves["bass"]
         bass = [b for b in pitch.segment_notes(t_, f_, e_, y_, sr, spb=spb, scale=scale, min_dur=0.08) if b.midi <= 67]
     log(f"notes: melody {len(melody)}, bass {len(bass)}, accompaniment {len(acc)} at {grid.bpm:.0f} bpm")
-    bt = (np.clip(grid.times, 0, duration) * sr).astype(int)
-    energy = np.array([audio_io.rms(harm_mix[a:b]) for a, b in zip(bt[:-1], bt[1:])])
-    bass_pc = None
-    if bass:
-        bass_pc = np.full(chroma.shape[1], -1)
-        bb = grid.to_beats([b.onset for b in bass])
-        for b, nt in zip(bb, bass):
-            k = int(np.floor(b + 0.25))
-            if 0 <= k < len(bass_pc):
-                bass_pc[k] = nt.midi % 12
-    chords = harmony.recognize_chords(chroma, energy, grid.beats_per_bar, bass_pc)
-
-    # swing (estimated on full-resolution onsets)
-    all_on = np.concatenate([grid.to_beats([n.onset for n in melody]) if melody else [],
-                             grid.to_beats([h["t"] for h in hits if h["drum"] == "hat"]) if hits else []])
-    swing = rhythm.detect_swing(all_on) if len(all_on) else False
+    chords = chords_on_grid(grid, hf, [b.onset for b in bass], [b.midi for b in bass])
+    swing = swing_on_grid(grid, [n.onset for n in melody], [h["t"] for h in hits if h["drum"] == "hat"])
 
     analysis = {
         "version": 1,
@@ -201,6 +195,7 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
         "duration": round(duration, 3),
         "engines": engines,
         "grid": grid.to_dict(),
+        "grid_auto": grid.to_dict(),
         "key": {"tonic": tonic, "mode": mode},
         "swing": swing,
         "chords": chords,
@@ -210,10 +205,55 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
             "bass": [n.to_list() for n in bass],
             "drums": [[round(h["t"], 4), h["drum"], round(h["vel"], 3)] for h in hits],
         },
+        "harmony_frames": hf,
         "elapsed_s": round(time.time() - t0, 1),
     }
     progress("analyze", 0.92, f"analysis done in {analysis['elapsed_s']} s")
     return analysis
+
+
+def chords_on_grid(grid: rhythm.BeatGrid, hf: dict, bass_on: list[float], bass_midi: list[int]) -> list[dict]:
+    chroma, energy = harmony.pool_frames(hf, grid.times)
+    bass_pc = None
+    if bass_on:
+        bass_pc = np.full(chroma.shape[1], -1)
+        for b, m in zip(grid.to_beats(bass_on), bass_midi):
+            k = int(np.floor(b + 0.25))
+            if 0 <= k < len(bass_pc):
+                bass_pc[k] = m % 12
+    return harmony.recognize_chords(chroma, energy, grid.beats_per_bar, bass_pc, float(grid.unit))
+
+
+def swing_on_grid(grid: rhythm.BeatGrid, melody_on: list[float], hat_on: list[float]) -> bool:
+    """Swung 8ths (estimated on full-resolution onsets); compound meters are written as they sound."""
+    if grid.compound:
+        return False
+    all_on = np.concatenate([grid.to_beats(melody_on) if melody_on else [], grid.to_beats(hat_on) if hat_on else []])
+    return rhythm.detect_swing(all_on) if len(all_on) else False
+
+
+def regrid(analysis: dict, time_sig: str | None = None, shift: int = 0) -> dict:
+    """The reader's correction: same notes and pulse, another time signature and/or bar 1 moved by
+    `shift` 8th notes. Chords are re-read on the new beats from the stored harmony curve."""
+    grid = rhythm.BeatGrid.from_dict(analysis["grid"])
+    return apply_grid(analysis, rhythm.regrid(grid, time_sig, shift, analysis["duration"]))
+
+
+def apply_grid(analysis: dict, new: rhythm.BeatGrid) -> dict:
+    """Put an analysis on another beat grid: chords and swing are re-read for it."""
+    grid = rhythm.BeatGrid.from_dict(analysis["grid"])
+    a = dict(analysis)
+    a["grid"] = new.to_dict()
+    P = analysis["parts"]
+    if analysis.get("harmony_frames"):
+        a["chords"] = chords_on_grid(new, analysis["harmony_frames"], [n[0] for n in P["bass"]], [n[2] for n in P["bass"]])
+    else:   # older analyses: move the chord changes to the nearest new beat
+        t = grid.to_time([c["start"] for c in analysis["chords"]] + [analysis["chords"][-1]["end"]]) if analysis["chords"] else []
+        b = np.round(new.to_beats(t)).astype(int) if len(t) else []
+        a["chords"] = [dict(c, start=int(max(0, b[i])), end=int(max(0, b[i + 1]))) for i, c in enumerate(analysis["chords"])
+                       if b[i + 1] > b[i]]
+    a["swing"] = swing_on_grid(new, [n[0] for n in P["melody"]], [h[0] for h in P["drums"] if h[1] == "hat"])
+    return a
 
 
 def librosa_midi_hz(m: float) -> float:

@@ -32,12 +32,18 @@
       </svg>
       <div class="brand-text"><span class="wordmark">HowsItGo?</span><span class="tagline">sheet-music receiver</span></div>
     </div>
-    <label class="station">
-      <span class="eyebrow">Station</span>
-      <select id="pieceSelect" aria-label="Song"></select>
-    </label>
+    <div class="station">
+      <label class="eyebrow" for="pieceSelect">Song</label>
+      <div class="station-row">
+        <select id="pieceSelect" aria-label="Song"></select>
+        <button id="deleteBtn" class="icon-btn" type="button" title="Delete this transcription…" aria-label="Delete this transcription">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/></svg>
+        </button>
+      </div>
+    </div>
     <button id="newBtn" class="tune-in" aria-label="New transcription"><span class="plus">+</span><span class="lbl">Tune in a song</span></button>
     <div class="spacer"></div>
+    <a class="link live-link" href="/listen" title="Find the key and chords of what you play or sing, live">Live key ↗</a>
     <button class="link pdf-btn" type="button" title="Download the shown parts at this level as a PDF">PDF ↓</button>
     <a id="downloadXml" class="link xml-link" href="#" download>MusicXML ↓</a>
     <button id="themeBtn" class="theme-btn" type="button" aria-label="Switch theme">
@@ -46,7 +52,7 @@
     </button>
   </header>
 
-  <nav class="band" id="levels" role="radiogroup" aria-label="Difficulty"></nav>
+  <nav class="band" id="levels" role="radiogroup" aria-label="Level"></nav>
 
   <section class="console" id="console">
     <div class="transport-btns">
@@ -63,16 +69,17 @@
       <div class="readout-sub" id="posBeat">beat 1 of 4</div>
     </div>
     <div class="chord-readout"><span class="eyebrow">Chord</span><span id="chordNow">—</span></div>
+    <dl class="piece-meta" id="pieceMeta" aria-label="About this song"></dl>
     <div class="console-extra" id="consoleExtra">
       <div class="dial" id="dial">
-        <div class="dial-head"><span class="eyebrow">Tuning · speed</span><span id="speedLabel">100% · 120 bpm</span></div>
+        <div class="dial-head"><span class="eyebrow">Speed</span><span id="speedLabel">100% · 120 bpm</span></div>
         <div class="dial-face">
           <div class="dial-scale" id="dialScale"></div>
           <div class="dial-needle" id="dialNeedle"></div>
           <input id="speed" type="range" min="25" max="150" step="5" value="100" aria-label="Playback speed">
         </div>
       </div>
-      <label class="switch"><input type="checkbox" id="metro"><span class="sw"></span><span class="eyebrow">Pulse</span></label>
+      <label class="switch"><input type="checkbox" id="metro"><span class="sw"></span><span class="eyebrow">Metronome</span></label>
     </div>
     <button class="ctl-btn" id="ctlBtn" aria-label="Show controls" aria-expanded="false">
       <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
@@ -88,8 +95,28 @@
         <svg id="tonalField" class="tonal-field" viewBox="-130 -130 260 260" role="img" aria-label="Circle of fifths showing the key and current chord"></svg>
         <p class="hint center" id="fieldCaption">Keys and chords as a map: neighbors are a fifth apart, minors sit inside. Bigger lights = more time spent there.</p>
       </section>
+      <section class="panel timing-panel">
+        <h3>Time &amp; bars</h3>
+        <div class="seg ts-seg" id="tsSel" role="radiogroup" aria-label="Time signature">
+          <button type="button" role="radio" data-ts="4/4">4/4</button>
+          <button type="button" role="radio" data-ts="3/4">3/4</button>
+          <button type="button" role="radio" data-ts="2/4">2/4</button>
+          <button type="button" role="radio" data-ts="6/8">6/8</button>
+          <button type="button" role="radio" data-ts="9/8">9/8</button>
+          <button type="button" role="radio" data-ts="12/8">12/8</button>
+        </div>
+        <div class="bar-shift">
+          <span class="eyebrow">Bar line</span>
+          <div class="seg">
+            <button type="button" id="barEarlier" title="Start every bar an 8th note earlier">◀ 8th</button>
+            <button type="button" id="barLater" title="Start every bar an 8th note later">8th ▶</button>
+          </div>
+          <button type="button" id="gridReset" class="link" title="Back to the detected time signature and bar lines">Reset</button>
+        </div>
+        <p class="hint" id="timingHint">If bar 1 or the strong beats look wrong, change the time signature or nudge the bar line.</p>
+      </section>
       <section class="panel">
-        <h3>Channels</h3>
+        <h3>Mixer</h3>
         <div class="room-row">
           <span class="eyebrow">Room</span>
           <div class="seg" id="roomSel" role="radiogroup" aria-label="Room reverb">
@@ -131,8 +158,9 @@
         <p class="hint">Exports this level with the parts that are shown in the score.</p>
       </section>
       <section class="panel">
-        <h3>Signal</h3>
+        <h3>About this transcription</h3>
         <dl id="info" class="info"></dl>
+        <button type="button" id="deleteBtn2" class="danger-link">Delete this transcription…</button>
       </section>
     </aside>
     <div class="score-wrap" id="scoreWrap">
@@ -188,8 +216,10 @@
         <label class="field">Time signature
           <select id="meterInput">
             <option value="">Detect</option>
-            <option value="4">4/4 or 2/4</option>
-            <option value="3">3/4</option>
+            <option value="4/4">4/4 or 2/4</option>
+            <option value="3/4">3/4</option>
+            <option value="6/8">6/8</option>
+            <option value="12/8">12/8</option>
           </select>
         </label>
       </div>
@@ -202,6 +232,7 @@
   </dialog>
 
   <div id="toast" class="toast" role="status"></div>
+  <script src="/static/field.js" defer></script>
   <script src="/static/app.js" defer></script>
 </body>
 </html>

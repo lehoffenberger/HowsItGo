@@ -66,9 +66,42 @@ def beat_chroma(y: np.ndarray, sr: int, beat_times: np.ndarray, hop: int = 512) 
     return np.array(cols).T if cols else np.zeros((12, 0))
 
 
+HF_HOP = 2048   # frames of the stored harmony curve (analysis.json), ~93 ms at 22.05 kHz
+
+
+def harmony_frames(y: np.ndarray, sr: int, hop: int = 512) -> dict:
+    """Chroma and loudness at a coarse fixed rate, stored with the analysis so chords can be
+    re-read on another beat grid (meter corrections) without the audio."""
+    chroma = librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=hop, bins_per_octave=36, n_octaves=6)
+    k = HF_HOP // hop
+    n = chroma.shape[1] // k
+    blocks = np.median(chroma[:, :n * k].reshape(12, n, k), axis=2) if n else np.zeros((12, 0))
+    rms = np.array([float(np.sqrt(np.mean(y[i * HF_HOP:(i + 1) * HF_HOP] ** 2))) if i * HF_HOP < len(y) else 0.0
+                    for i in range(n)])
+    return {"hop_s": HF_HOP / sr, "chroma": np.round(blocks, 3).tolist(), "rms": np.round(rms, 5).tolist()}
+
+
+def pool_frames(hf: dict, beat_times: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(12 x n_beats chroma, n_beats energy) from stored harmony frames."""
+    C = np.asarray(hf["chroma"], float)
+    R = np.asarray(hf["rms"], float)
+    n = C.shape[1] if C.ndim == 2 else 0
+    idx = np.clip(np.round(np.asarray(beat_times) / hf["hop_s"]).astype(int), 0, n)
+    cols, en = [], []
+    for a, b in zip(idx[:-1], idx[1:]):
+        if a < n:
+            cols.append(np.median(C[:, a:max(b, a + 1)], axis=1))
+            en.append(float(np.sqrt(np.mean(R[a:max(b, a + 1)] ** 2))))
+        else:
+            cols.append(np.zeros(12))
+            en.append(0.0)
+    return (np.array(cols).T if cols else np.zeros((12, 0))), np.array(en)
+
+
 def recognize_chords(chroma: np.ndarray, energy: np.ndarray, beats_per_bar: int,
-                     bass_pc: np.ndarray | None = None) -> list[dict]:
-    """Viterbi decode of a chord HMM over beats. Returns segments {start, end, root, quality}."""
+                     bass_pc: np.ndarray | None = None, beat_len: float = 1.0) -> list[dict]:
+    """Viterbi decode of a chord HMM over beats. Returns segments {start, end, root, quality}.
+    beat_len: beat length in quarter notes (1.5 in compound meters): evidence counts per unit of time."""
     labels = [(r, q) for q in QUALITIES for r in range(12)]
     T = chroma.shape[1]
     if T == 0:
@@ -86,7 +119,7 @@ def recognize_chords(chroma: np.ndarray, energy: np.ndarray, beats_per_bar: int,
             em[i] += 0.06 * (bass_pc == r)
     quiet = energy < 0.08 * np.percentile(energy, 95)
     em[-1] = np.where(quiet, 1.0, 0.3)       # "no chord"
-    logp_em = 18.0 * em
+    logp_em = 18.0 * beat_len ** 0.35 * em   # longer beats carry a bit more evidence (1.5 -> x1.15)
     n = em.shape[0]
     # per-beat transition: chords like to change on downbeats and half-bars
     stay = np.array([0.55 if b % beats_per_bar == 0 else 0.7 if (beats_per_bar == 4 and b % 4 == 2) else 0.92

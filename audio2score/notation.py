@@ -51,13 +51,35 @@ def _tuplet_units(a: Fraction, b: Fraction, w: Window) -> list[tuple[Fraction, F
     return out
 
 
-def _segments(a: Fraction, b: Fraction, bounds: list[Fraction], wmap: dict[int, Window], rest: bool):
+def _compound_rests(a: Fraction, b: Fraction) -> list[tuple[Fraction, Fraction]]:
+    """Rests in compound time (beats = dotted quarters): a whole beat is one dotted-quarter rest,
+    the rest of a beat is filled with 8th/16th rests aligned inside the beat."""
+    out = []
+    while a < b:
+        beat_end = Fraction(int(a // 1) + 1)
+        e = min(b, beat_end)
+        if a % 1 == 0 and e - a == 1:
+            out.append((a, e))
+        else:
+            while a < e:   # thirds (8ths) and sixths (16ths) of the beat
+                u = Fraction(1, 3) if (a * 3) % 1 == 0 and e - a >= Fraction(1, 3) else Fraction(1, 6)
+                u = min(u, e - a)
+                out.append((a, a + u))
+                a += u
+        a = e
+    return out
+
+
+def _segments(a: Fraction, b: Fraction, bounds: list[Fraction], wmap: dict[int, Window], rest: bool,
+              compound: bool = False):
     cuts = [x for x in bounds if a < x < b]
     pieces = []
     for s, e in zip([a] + cuts, cuts + [b]):
         w = wmap.get(int(s // 1))
         if w is not None and w.tuplet:
             pieces += _tuplet_units(s, e, w)
+        elif rest and compound:
+            pieces += _compound_rests(s, e)
         elif rest:
             # rests: break at beats, then merge into aligned power-of-two values
             pieces += _aligned_units(s, e)
@@ -88,7 +110,11 @@ def _element(ev, dur: Fraction, kind: str, flats: bool):
     return el
 
 
-def _build_staff(st, windows: list[Window], n_bars: int, bpb: int, flats: bool) -> list[stream.Measure]:
+def _build_staff(st, windows: list[Window], n_bars: int, bpb: int, flats: bool,
+                 unit: Fraction = Fraction(1)) -> list[stream.Measure]:
+    """Events are in beats; music21 wants quarter notes: positions and lengths are scaled by `unit`
+    (3/2 in compound meters, whose beat is a dotted quarter)."""
+    compound = unit != 1
     wmap = {k: w for w in windows for k in range(w.start, w.end)}
     bounds = sorted({Fraction(m * bpb) for m in range(n_bars + 1)} |
                     {Fraction(x) for w in windows if w.tuplet for x in (w.start, w.end)})
@@ -111,19 +137,19 @@ def _build_staff(st, windows: list[Window], n_bars: int, bpb: int, flats: bool) 
         if ev is None and s % bpb == 0 and e - s >= bpb:
             for m in range(int(s // bpb), int(e // bpb)):
                 r = note.Rest()
-                r.duration = duration.Duration(bpb)
+                r.duration = duration.Duration(bpb * unit)
                 r.fullMeasure = True
                 measures[m].insert(0, r)
             s = Fraction(int(e // bpb) * bpb)
             if s >= e:
                 continue
-        segs = _segments(s, e, bounds, wmap, rest=ev is None)
+        segs = _segments(s, e, bounds, wmap, rest=ev is None, compound=compound)
         for i, (a, b) in enumerate(segs):
-            el = _element(ev, b - a, "", flats)
+            el = _element(ev, (b - a) * unit, "", flats)
             if ev is not None and len(segs) > 1:
                 el.tie = tie.Tie("start" if i == 0 else "stop" if i == len(segs) - 1 else "continue")
             m = int(a // bpb)
-            measures[m].insert(a - m * bpb, el)
+            measures[m].insert((a - m * bpb) * unit, el)
     return measures
 
 
@@ -133,6 +159,7 @@ def _m21_clef(name: str):
 
 def to_musicxml(lv: dict, analysis: dict, path: str) -> None:
     bpb, n_bars = lv["beats_per_bar"], lv["n_bars"]
+    unit = Fraction(lv.get("beat_unit", 1)).limit_denominator(4)
     tonic, mode = analysis["key"]["tonic"], analysis["key"]["mode"]
     flats = harmony.uses_flats(tonic, mode)
     k = key.Key(_pitch(60 + tonic, flats).name, mode)
@@ -153,14 +180,14 @@ def to_musicxml(lv: dict, analysis: dict, path: str) -> None:
             p.id = f"{part.id}-{st.id}" if multi else part.id
             p.partName = part.name
             p.partAbbreviation = {"melody": "Mel.", "chords": "Pno.", "bass": "Bass", "drums": "Dr."}[part.id]
-            measures = _build_staff(st, part.windows, n_bars, bpb, flats)
+            measures = _build_staff(st, part.windows, n_bars, bpb, flats, unit)
             m0 = measures[0]
             m0.insert(0, _m21_clef(st.clef))
             if st.clef != "percussion":
                 m0.insert(0, key.KeySignature(k.sharps))
-            m0.insert(0, meter.TimeSignature(f"{bpb}/4"))
+            m0.insert(0, meter.TimeSignature(lv.get("time_sig", f"{bpb}/4")))
             if first:
-                mm = tempo.MetronomeMark(number=round(analysis["grid"]["bpm"]), referent=duration.Duration(1))
+                mm = tempo.MetronomeMark(number=round(analysis["grid"]["bpm"]), referent=duration.Duration(float(unit)))
                 m0.insert(0, mm)
                 if lv.get("swing"):
                     m0.insert(0, expressions.TextExpression("Swing"))
@@ -173,7 +200,7 @@ def to_musicxml(lv: dict, analysis: dict, path: str) -> None:
                     cs = m21harmony.ChordSymbol(root=_pitch(60 + c["root"], flats).name,
                                                 kind=harmony.QUALITIES[c["quality"]][4])
                     cs.writeAsChord = False
-                    measures[m].insert(Fraction(c["start"] - m * bpb), cs)
+                    measures[m].insert(Fraction(c["start"] - m * bpb) * unit, cs)
             if si == 0:
                 for pr in lv["polyrhythms"]:
                     top = next((q.id for q in lv["parts"] if q.id in pr["parts"]), None)
@@ -182,7 +209,7 @@ def to_musicxml(lv: dict, analysis: dict, path: str) -> None:
                         if m < n_bars:
                             te = expressions.TextExpression(pr["ratio"])
                             te.style.fontStyle = "italic"
-                            measures[m].insert(Fraction(pr["start"] - m * bpb), te)
+                            measures[m].insert(Fraction(pr["start"] - m * bpb) * unit, te)
             for m in measures:
                 p.append(m)
             staff_streams.append(p)

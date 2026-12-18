@@ -23,11 +23,12 @@ import traceback
 import uuid
 
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from audio2score import audio_io, pipeline
+from audio2score import LEVELS, audio_io, pipeline
+from audio2score.rhythm import TIME_SIGS
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.join(ROOT, "library")
@@ -80,7 +81,8 @@ async def require_key(request: Request, call_next):
     return HTMLResponse(LOCKED_PAGE, status_code=401)
 
 
-APP_FILES = ("/", "/static/app.js", "/static/style.css", "/static/index.html", "/static/manifest.webmanifest")
+APP_FILES = ("/", "/listen", "/static/app.js", "/static/field.js", "/static/listen.js", "/static/style.css",
+             "/static/index.html", "/static/listen.html", "/static/manifest.webmanifest")
 
 
 @app.middleware("http")
@@ -154,6 +156,12 @@ def index():
     return FileResponse(os.path.join(STATIC, "index.html"))
 
 
+@app.get("/listen")
+def listen_page():
+    """Live key & chord finder: runs entirely in the browser."""
+    return FileResponse(os.path.join(STATIC, "listen.html"))
+
+
 @app.get("/api/pieces")
 def list_pieces():
     out = []
@@ -179,7 +187,7 @@ async def create_piece(file: UploadFile | None = File(None), url: str = Form("")
     pid = uuid.uuid4().hex[:12]
     d = os.path.join(LIB, pid)
     os.makedirs(d)
-    opts: dict = {"engine": engine, "meter": int(meter) if meter in ("3", "4") else None}
+    opts: dict = {"engine": engine, "meter": meter if meter in TIME_SIGS else None}
     if file:
         ext = os.path.splitext(file.filename or "")[1].lower()
         if ext not in audio_io.AUDIO_EXTS:
@@ -214,12 +222,64 @@ def get_score(pid: str):
     return FileResponse(p, media_type="application/json")
 
 
+# MusicXML is rebuilt on demand after a meter correction (one level at a time, ~1-3 s each)
+_locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
+
+
+def piece_lock(pid: str) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(pid, threading.Lock())
+
+
+def ensure_musicxml(pid: str, level: str) -> str | None:
+    d = piece_dir(pid)
+    p = os.path.join(d, f"{level}.musicxml")
+    with piece_lock(pid):
+        if not os.path.exists(p):
+            ap = os.path.join(d, "analysis.json")
+            st = json.load(open(os.path.join(d, "status.json")))
+            if st.get("state") != "done" or not os.path.exists(ap):
+                return None
+            with open(ap) as f:
+                pipeline.write_musicxml(json.load(f), d, level)
+    return p
+
+
+@app.post("/api/pieces/{pid}/grid")
+def set_grid(pid: str, body: dict = Body(...)):
+    """Meter / bar-line correction: {"time_sig": "6/8"}, {"shift": 1} (8th notes, + = later), {"reset": true}."""
+    d = piece_dir(pid)
+    ts = body.get("time_sig")
+    if ts is not None and ts not in TIME_SIGS:
+        raise HTTPException(400, f"time_sig must be one of {', '.join(TIME_SIGS)}")
+    try:
+        shift = int(body.get("shift", 0))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "shift must be a whole number of 8th notes")
+    if abs(shift) > 24:
+        raise HTTPException(400, "shift is in 8th notes; at most 24")
+    if not os.path.exists(os.path.join(d, "analysis.json")):
+        raise HTTPException(409, "this piece is not transcribed yet")
+    with piece_lock(pid):
+        score = pipeline.regrid(d, ts, shift, bool(body.get("reset")), musicxml=False)
+
+    def prebuild():
+        for lv in LEVELS:
+            try:
+                ensure_musicxml(pid, lv)
+            except Exception:  # a newer correction or a deletion got there first
+                traceback.print_exc()
+    threading.Thread(target=prebuild, daemon=True).start()
+    return score
+
+
 @app.get("/api/pieces/{pid}/{level}.musicxml")
 def get_musicxml(pid: str, level: str):
     if not LEVEL_RE.match(level):
         raise HTTPException(404)
-    p = os.path.join(piece_dir(pid), f"{level}.musicxml")
-    if not os.path.exists(p):
+    p = ensure_musicxml(pid, level)
+    if not p or not os.path.exists(p):
         raise HTTPException(404, "not ready")
     return FileResponse(p, media_type="application/vnd.recordare.musicxml+xml",
                         filename=f"{level}.musicxml")
@@ -236,7 +296,16 @@ def get_audio(pid: str):
 
 @app.delete("/api/pieces/{pid}")
 def delete_piece(pid: str):
-    shutil.rmtree(piece_dir(pid))
+    d = piece_dir(pid)
+    try:
+        with open(os.path.join(d, "status.json")) as f:
+            state = json.load(f).get("state")
+    except (OSError, ValueError):
+        state = None
+    if state in ("queued", "running"):
+        raise HTTPException(409, "it is still being transcribed; delete it when it has finished")
+    with piece_lock(pid):
+        shutil.rmtree(d)
     return JSONResponse({"ok": True})
 
 

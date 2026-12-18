@@ -1,6 +1,8 @@
 """Score a transcription folder against the synthetic ground truth.
 
   python tests/evaluate.py out/test_song tests/data/test_song.truth.json
+
+Times are compared in quarter notes from bar 1 (a compound beat is 1.5 quarters).
 """
 import json
 import sys
@@ -24,10 +26,34 @@ def main(folder, truth_path, level="hard"):
     score = json.load(open(f"{folder}/score.json"))
     truth = json.load(open(truth_path))
     L = score["levels"][level]
+    u = score.get("beat_unit", 1.0)
+    for p in L["parts"]:                       # beats -> quarter notes
+        for e in p["events"]:
+            e["t"] *= u
+            e["d"] *= u
     parts = {p["id"]: p for p in L["parts"]}
-    print(f"tempo {score['bpm']:.1f} (true {truth['bpm']}), meter {score['beats_per_bar']}/4, "
+    ts_true = truth.get("time_sig", f"{truth.get('beats_per_bar', 4)}/4")
+    q_true = truth.get("bpm_quarter", truth.get("bpm"))
+    ts = score.get("time_sig", f"{score['beats_per_bar']}/4")
+    print(f"meter {ts} (true {ts_true}), tempo {score['bpm'] * u:.1f} quarters/min (true {q_true:.1f}), "
           f"key {score['key']}, engines {score['engines']}")
-    res = {}
+    res = {"meter": ts == ts_true}
+    # a pickup before bar 1 may be written as a (mostly empty) bar of its own: align whole bars first
+    bar_q = truth.get("bar_q", truth.get("beats_per_bar", 4))
+    ref = [t[0] for t in truth.get("melody") or truth.get("drums")]
+    pred_all = [e["t"] for p in L["parts"] for e in p["events"]]
+
+    def hits(off):
+        return sum(1 for t in ref if any(abs(x - (t + off)) < 0.07 for x in pred_all))
+    off = max((k * bar_q for k in (-1, 0, 1, 2)), key=hits)
+    if off:
+        print(f"(score starts {off / bar_q:+.0f} bar(s) before the true bar 1: a pickup bar; aligned)")
+        for p in L["parts"]:
+            for e in p["events"]:
+                e["t"] -= off
+        for c in score["levels"]["easy"]["chords"]:
+            c["start"] -= off / u
+            c["end"] -= off / u
     for pid in ("melody", "bass"):
         if pid not in parts:
             print(f"{pid}: MISSING")
@@ -65,13 +91,17 @@ def main(folder, truth_path, level="hard"):
     # chords: per-beat accuracy on simplified names
     names = {}
     for c in score["levels"]["easy"]["chords"]:
-        for b in range(c["start"], c["end"]):
-            names[b] = c["name"]
+        x = c["start"] * u
+        while x < c["end"] * u - 1e-6:
+            names[round(x * 2)] = c["name"]
+            x += 0.5
     tot = ok = 0
     for s, e, n in truth["chords"]:
-        for b in range(s, e):
+        x = s
+        while x < e - 1e-6:
             tot += 1
-            ok += names.get(b) == n
+            ok += names.get(round(x * 2)) == n
+            x += 0.5
     res["chords"] = ok / tot
     print(f"chords per-beat accuracy {ok / tot:.2f}")
     poly = L["polyrhythms"]

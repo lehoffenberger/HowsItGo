@@ -16,7 +16,7 @@ from math import ceil
 import numpy as np
 
 from . import LEVELS, harmony, rhythm
-from .rhythm import GRIDS, BeatGrid, Window
+from .rhythm import BeatGrid, Window, grid_spec
 
 PART_NAMES = {"melody": "Melody", "chords": "Piano (chords)", "bass": "Bass", "drums": "Drums"}
 
@@ -71,7 +71,7 @@ class Part:
 # helpers
 # --------------------------------------------------------------------------------------
 
-def metric_weight(b: float, bpb: int) -> float:
+def metric_weight(b: float, bpb: int, compound: bool = False) -> float:
     pos = b % bpb
     frac = pos - np.floor(pos)
     if abs(pos) < 0.08 or abs(pos - bpb) < 0.08:
@@ -80,7 +80,9 @@ def metric_weight(b: float, bpb: int) -> float:
         return 0.8
     if frac < 0.08 or frac > 0.92:
         return 0.6
-    if abs(frac - 0.5) < 0.08:
+    if compound and (abs(frac - 1 / 3) < 0.06 or abs(frac - 2 / 3) < 0.06):
+        return 0.35
+    if not compound and abs(frac - 0.5) < 0.08:
         return 0.35
     return 0.2
 
@@ -105,20 +107,23 @@ class ChordTrack:
         return (midi - root) % 12 in harmony.QUALITIES[q][0]
 
 
-def importance(ev: Ev, bpb: int, ct: ChordTrack) -> float:
+def importance(ev: Ev, bpb: int, ct: ChordTrack, compound: bool = False) -> float:
     dur = min(ev.e - ev.s, 2.0) / 2.0
     tone = 0.2 if ev.pitches and ct.is_chord_tone(ev.pitches[0], ev.s) else 0.0
-    return 0.4 * metric_weight(ev.s, bpb) + 0.35 * dur + 0.15 * ev.vel + tone
+    return 0.4 * metric_weight(ev.s, bpb, compound) + 0.35 * dur + 0.15 * ev.vel + tone
 
 
 def quantize(events: list[Ev], spec: rhythm.GridSpec, n_beats: int, bpb: int, grid: BeatGrid,
-             cluster_s: float = 0.035) -> tuple[list[tuple[QEvent, Ev]], list[Window]]:
+             cluster_s: float = 0.035) -> tuple[list[tuple[QEvent, Ev]], list[Window], Fraction]:
+    """Returns the quantized events, the windows, and how finely this part's timing resolves (beats)."""
     if not events:
-        return [], [Window(b, 1, 1) for b in range(n_beats)]
+        return [], [Window(b, 1, 1, spec.compound) for b in range(n_beats)], spec.end_res
     starts = np.array([e.s for e in events])
     clusters = rhythm.cluster_onsets(starts, grid.spb, cluster_s)
-    windows = rhythm.choose_windows(np.array([c[0] for c in clusters]), n_beats, spec, bpb, grid.spb)
-    Q = rhythm.Quantizer(windows, spec)
+    onsets = np.array([c[0] for c in clusters])
+    resolved = rhythm.resolvable(onsets, n_beats, spec, grid.spb)
+    windows = rhythm.choose_windows(onsets, n_beats, spec, bpb, grid.spb, resolved)
+    Q = rhythm.Quantizer(windows, spec, resolved[2])
     out = []
     end_cap = Fraction(n_beats)
     for ct, idxs in clusters:
@@ -129,14 +134,14 @@ def quantize(events: list[Ev], spec: rhythm.GridSpec, n_beats: int, bpb: int, gr
             ev = events[i]
             qe = min(Q.end(ev.e, qs), end_cap)
             out.append((QEvent(qs, qe, ev.pitches, ev.drums, ev.vel), ev))
-    return out, windows
+    return out, windows, resolved[2]
 
 
 def _snap_end(q: Fraction, windows_by_beat: dict[int, Window]) -> Fraction:
     """Make sure an end time inside a tuplet window lies on that window's grid."""
     b = int(np.floor(float(q)))
     w = windows_by_beat.get(b)
-    if w is None or not w.tuplet or q == w.start:
+    if w is None or not w.cross or q == w.start:
         return q
     rel = q - w.start
     if rel % w.step:
@@ -182,7 +187,8 @@ def voice_line(qev: list[QEvent], mono: bool, gap_fill: Fraction, windows: list[
     return [q for q in merged if q.end > q.start]
 
 
-def reduce_line(notes: list[Ev], min_len: float, bpb: int, ct: ChordTrack, max_gap: float = 0.25) -> list[Ev]:
+def reduce_line(notes: list[Ev], min_len: float, bpb: int, ct: ChordTrack, max_gap: float = 0.25,
+                compound: bool = False) -> list[Ev]:
     """Simplify a line without losing its tune.
 
     Notes shorter than `min_len` beats are merged with an adjacent neighbour (the shorter one, so runs
@@ -191,7 +197,7 @@ def reduce_line(notes: list[Ev], min_len: float, bpb: int, ct: ChordTrack, max_g
     note before a downbeat is given to the note before it rather than pulling the downbeat early.
     """
     ns = [Ev(n.s, n.e, n.pitches, (), n.vel) for n in sorted(notes, key=lambda e: e.s)]
-    imp = lambda n: importance(n, bpb, ct)  # noqa: E731
+    imp = lambda n: importance(n, bpb, ct, compound)  # noqa: E731
     while True:
         short = sorted((i for i, n in enumerate(ns) if n.e - n.s < min_len - 1e-6), key=lambda i: ns[i].e - ns[i].s)
         for i in short:
@@ -264,24 +270,40 @@ def bass_root(root: int) -> int:
 # level builders per part
 # --------------------------------------------------------------------------------------
 
-# shortest note kept as its own note (beats); shorter ones are folded into a neighbour
+# shortest note kept as its own note (quarter notes); shorter ones are folded into a neighbour
 MIN_LEN = {"hard": 0.12, "medium": 0.25, "easy": 0.5}
 
 
-def _gap(level: str, part: str = "melody") -> Fraction:
-    """Gaps shorter than this are absorbed into the previous note (fewer tiny rests)."""
+def _min_len(level: str, grid: BeatGrid) -> float:
+    """MIN_LEN in beats (a compound beat is a dotted quarter)."""
+    return MIN_LEN[level] / float(grid.unit)
+
+
+def _gap(level: str, part: str = "melody", grid: BeatGrid | None = None) -> Fraction:
+    """Gaps shorter than this (beats) are absorbed into the previous note (fewer tiny rests)."""
+    if grid is not None and grid.compound:   # 8ths are thirds of a beat
+        if part != "melody" and level == "hard":
+            return Fraction(1, 3)
+        return {"hard": Fraction(1, 6), "medium": Fraction(1, 3), "easy": Fraction(2, 3)}[level]
     if part != "melody" and level == "hard":
         return Fraction(1, 2)
     return {"hard": Fraction(1, 4), "medium": Fraction(1, 2), "easy": Fraction(1)}[level]
+
+
+def _fill(level: str, part: str, grid: BeatGrid, res: Fraction) -> Fraction:
+    """_gap, widened for a loosely timed line: when its timing only resolves 8ths, a gap under a beat is
+    a breath between legato notes, not a rest worth writing."""
+    gap = _gap(level, part, grid)
+    return max(gap, 2 * res) if res > grid_spec(level, grid.compound).end_res else gap
 
 
 def build_melody(raw: list[Ev], level: str, ctx) -> Part | None:
     if not raw:
         return None
     n_beats, bpb, grid, ct = ctx["n_beats"], ctx["bpb"], ctx["grid"], ctx["ct"]
-    notes = reduce_line(raw, MIN_LEN[level], bpb, ct)
-    q, windows = quantize(notes, GRIDS[level], n_beats, bpb, grid)
-    evs = voice_line([a for a, _ in q], True, _gap(level), windows)
+    notes = reduce_line(raw, _min_len(level, grid), bpb, ct, compound=grid.compound)
+    q, windows, res = quantize(notes, grid_spec(level, grid.compound), n_beats, bpb, grid)
+    evs = voice_line([a for a, _ in q], True, _fill(level, "melody", grid, res), windows)
     if level == "easy":
         fold_outliers(evs, 19)
     clef = "treble" if not evs or np.median([p for e in evs for p in e.pitches]) >= 57 else "bass"
@@ -292,9 +314,9 @@ def build_bass(raw: list[Ev], level: str, ctx) -> Part | None:
     if not raw:
         return None
     n_beats, bpb, grid, ct = ctx["n_beats"], ctx["bpb"], ctx["grid"], ctx["ct"]
-    notes = reduce_line(raw, MIN_LEN[level], bpb, ct)
-    q, windows = quantize(notes, GRIDS[level], n_beats, bpb, grid)
-    evs = voice_line([a for a, _ in q], True, _gap(level, "bass"), windows)
+    notes = reduce_line(raw, _min_len(level, grid), bpb, ct, compound=grid.compound)
+    q, windows, res = quantize(notes, grid_spec(level, grid.compound), n_beats, bpb, grid)
+    evs = voice_line([a for a, _ in q], True, _fill(level, "bass", grid, res), windows)
     if level == "easy":  # keep it in a comfortable bass-clef range
         for e in evs:
             e.pitches = tuple(p + 12 if p < 36 else p - 12 if p > 57 else p for p in e.pitches)
@@ -324,7 +346,7 @@ def _generated_accompaniment(level: str, ctx) -> Part | None:
             rh.append(QEvent(Fraction(a), Fraction(b), v, (), 0.6))
             lh.append(QEvent(Fraction(a), Fraction(b), (root,), (), 0.7))
     return Part("chords", PART_NAMES["chords"], [Staff("rh", "treble", rh), Staff("lh", "bass", lh)],
-                [Window(b, 1, 1) for b in range(n_beats)])
+                [Window(b, 1, 1, ctx["grid"].compound) for b in range(n_beats)])
 
 
 def build_chords(raw: list[Ev], level: str, ctx) -> Part | None:
@@ -334,13 +356,13 @@ def build_chords(raw: list[Ev], level: str, ctx) -> Part | None:
     notes = raw
     if level == "medium":
         notes = [n for n in raw if (n.e - n.s) >= 0.15 or n.vel >= 0.5]
-    q, windows = quantize(notes, GRIDS[level], n_beats, bpb, grid, cluster_s=0.06)
+    q, windows, res = quantize(notes, grid_spec(level, grid.compound), n_beats, bpb, grid, cluster_s=0.06)
     max_rh, max_lh = (5, 4) if level == "hard" else (3, 2)
     staves = []
     for sid, clef, sel, cap in (("rh", "treble", lambda p: p >= 60, max_rh), ("lh", "bass", lambda p: p < 60, max_lh)):
         hand = [QEvent(a.start, a.end, tuple(p for p in a.pitches if sel(p)), (), a.vel) for a, _ in q]
         hand = [h for h in hand if h.pitches]
-        line = voice_line(hand, False, _gap(level, "chords"), windows)
+        line = voice_line(hand, False, _gap(level, "chords", grid), windows)
         for ev in line:
             if len(ev.pitches) > cap:  # keep outer voices + strongest inner ones
                 ps = sorted(ev.pitches)
@@ -360,7 +382,7 @@ def build_drums(raw: list[tuple[float, str, float]], level: str, ctx) -> Part | 
         hits = [(b, "crash" if d == "crash" and abs(b % bpb) < 0.2 else ("hat" if d == "crash" else d), v)
                 for b, d, v in hits]
     evs = [Ev(b, b + 0.25, (), (d,), v) for b, d, v in hits]
-    q, windows = quantize(evs, GRIDS[level], n_beats, bpb, grid)
+    q, windows, res = quantize(evs, grid_spec(level, grid.compound), n_beats, bpb, grid)
     line = voice_line([a for a, _ in q], False, Fraction(0), windows, drum=True)
     return Part("drums", PART_NAMES["drums"], [Staff("main", "percussion", line)], windows)
 
@@ -372,7 +394,7 @@ def build_drums(raw: list[tuple[float, str, float]], level: str, ctx) -> Part | 
 def build_level(analysis: dict, level: str) -> dict:
     grid = BeatGrid.from_dict(analysis["grid"])
     bpb = grid.beats_per_bar
-    swing = bool(analysis.get("swing")) and level != "hard"
+    swing = bool(analysis.get("swing")) and level != "hard" and not grid.compound
     end_beat = float(grid.to_beats([analysis["duration"]])[0])
     n_bars = max(1, ceil(end_beat / bpb))
     n_beats = n_bars * bpb
@@ -418,15 +440,16 @@ def build_level(analysis: dict, level: str) -> dict:
         symbols.append({"start": s, "end": min(c["end"], n_beats), "name": name, "root": c["root"], "quality": q})
 
     poly = rhythm.detect_polyrhythms({p.id: (p.windows, p.onsets()) for p in parts}, bpb,
-                                     {p.id: p.name for p in parts})
+                                     {p.id: p.name for p in parts}, grid.compound)
     return {"level": level, "beats_per_bar": bpb, "n_bars": n_bars, "n_beats": n_beats,
+            "compound": grid.compound, "time_sig": grid.time_sig, "beat_unit": float(grid.unit),
             "swing": swing, "parts": parts, "chords": symbols, "polyrhythms": poly}
 
 
 def level_to_json(lv: dict) -> dict:
     return {
         "level": lv["level"], "beats_per_bar": lv["beats_per_bar"], "n_bars": lv["n_bars"],
-        "n_beats": lv["n_beats"], "swing": lv["swing"], "chords": lv["chords"], "polyrhythms": lv["polyrhythms"],
+        "n_beats": lv["n_beats"], "time_sig": lv["time_sig"], "beat_unit": lv["beat_unit"], "swing": lv["swing"], "chords": lv["chords"], "polyrhythms": lv["polyrhythms"],
         "parts": [{"id": p.id, "name": p.name,
                    "staves": [{"id": s.id, "clef": s.clef} for s in p.staves],
                    "events": sorted([e.to_json() for s in p.staves for e in s.events], key=lambda d: d["t"])}

@@ -4,15 +4,42 @@ from __future__ import annotations
 import json
 import os
 
-from . import LEVELS, analysis as analysis_mod, levels, notation
+from . import LEVELS, analysis as analysis_mod, levels, notation, rhythm
+
+
+def _score_head(analysis: dict) -> dict:
+    g = analysis["grid"]
+    return {"title": analysis["title"], "duration": analysis["duration"], "bpm": g["bpm"],
+            "beats_per_bar": g["beats_per_bar"], "time_sig": g.get("time_sig", f'{g["beats_per_bar"]}/4'),
+            "beat_unit": 1.5 if g.get("compound") else 1.0,
+            "time_sig_auto": (analysis.get("grid_auto") or g).get("time_sig", f'{g["beats_per_bar"]}/4'),
+            "grid_edited": bool(analysis.get("grid_auto")) and analysis.get("grid_auto") != g,
+            "key": analysis["key"], "engines": analysis["engines"], "levels": {}}
+
+
+def build_score(analysis: dict, out_dir: str) -> dict:
+    """score.json only (all levels, for the player): fast, no MusicXML."""
+    os.makedirs(out_dir, exist_ok=True)
+    score = _score_head(analysis)
+    for lv_name in LEVELS:
+        score["levels"][lv_name] = levels.level_to_json(levels.build_level(analysis, lv_name))
+    with open(os.path.join(out_dir, "score.json"), "w") as f:
+        json.dump(score, f)
+    return score
+
+
+def write_musicxml(analysis: dict, out_dir: str, level: str) -> str:
+    path = os.path.join(out_dir, f"{level}.musicxml")
+    tmp = path + ".tmp"
+    notation.to_musicxml(levels.build_level(analysis, level), analysis, tmp)
+    os.replace(tmp, path)
+    return path
 
 
 def build_outputs(analysis: dict, out_dir: str, progress=None) -> dict:
     """(Re)build all levels from an analysis. Cheap: no ML involved."""
     os.makedirs(out_dir, exist_ok=True)
-    score = {"title": analysis["title"], "duration": analysis["duration"], "bpm": analysis["grid"]["bpm"],
-             "beats_per_bar": analysis["grid"]["beats_per_bar"], "key": analysis["key"],
-             "engines": analysis["engines"], "levels": {}}
+    score = _score_head(analysis)
     for i, lv_name in enumerate(LEVELS):
         if progress:
             progress("notation", 0.93 + 0.06 * i / len(LEVELS), f"writing {lv_name} score")
@@ -25,9 +52,34 @@ def build_outputs(analysis: dict, out_dir: str, progress=None) -> dict:
 
 
 def run(audio_path: str, out_dir: str, engine: str = "auto", title: str | None = None, progress=None,
-        meter: int | None = None) -> dict:
+        meter: str | int | None = None) -> dict:
     kw = {"progress": progress} if progress else {}
     a = analysis_mod.analyze(audio_path, out_dir, engine=engine, title=title, meter=meter, **kw)
     with open(os.path.join(out_dir, "analysis.json"), "w") as f:
         json.dump(a, f)
     return build_outputs(a, out_dir, progress)
+
+
+def regrid(out_dir: str, time_sig: str | None = None, shift: int = 0, reset: bool = False,
+           musicxml: bool = True) -> dict:
+    """Apply a reader's meter / bar-line correction to a finished piece and rebuild its scores.
+    musicxml=False writes only score.json and removes the (now stale) MusicXML files, for the
+    server to rebuild them on demand."""
+    path = os.path.join(out_dir, "analysis.json")
+    with open(path) as f:
+        a = json.load(f)
+    a.setdefault("grid_auto", a["grid"])
+    if reset:
+        a = analysis_mod.apply_grid(a, rhythm.BeatGrid.from_dict(a["grid_auto"]))
+        a["grid"] = a["grid_auto"]
+    else:
+        a = analysis_mod.regrid(a, time_sig, shift)
+    with open(path, "w") as f:
+        json.dump(a, f)
+    if musicxml:
+        return build_outputs(a, out_dir)
+    for lv in LEVELS:
+        p = os.path.join(out_dir, f"{lv}.musicxml")
+        if os.path.exists(p):
+            os.remove(p)
+    return build_score(a, out_dir)
