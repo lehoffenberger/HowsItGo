@@ -5,3 +5,4 @@ out/
 library/
 tests/data/
 .DS_Store
+.access_key

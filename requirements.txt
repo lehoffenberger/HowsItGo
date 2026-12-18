@@ -6,3 +6,5 @@ music21>=9
 fastapi
 uvicorn[standard]
 python-multipart
+yt-dlp[default]   # YouTube & other links (also needs: brew install ffmpeg deno)
+qrcode            # QR code for phone mode

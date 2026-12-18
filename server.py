@@ -1,22 +1,30 @@
-"""Local web app: upload / link / record audio, transcribe it, and practice with the player.
+"""HowsItGo? web app: upload / link / record audio, transcribe it, and practice with the player.
 
-  .venv/bin/python server.py            # then open http://127.0.0.1:8000
+  .venv/bin/python server.py            # this Mac only: http://127.0.0.1:8000
+  .venv/bin/python server.py --phone    # also your phone on the same Wi-Fi (scan the QR code)
+
+Phone mode opens the server to the local network, so every request from another device must
+carry a secret access key (kept in .access_key; the QR link sets it as a cookie once).
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import queue
 import re
+import secrets
 import shutil
+import socket
+import subprocess
 import threading
 import time
 import traceback
 import uuid
 
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from audio2score import audio_io, pipeline
@@ -30,6 +38,46 @@ app = FastAPI(title="HowsItGo?")
 jobs: "queue.Queue[tuple[str, dict]]" = queue.Queue()
 ID_RE = re.compile(r"^[0-9a-z]{12}$")
 LEVEL_RE = re.compile(r"^(master|hard|medium|easy|beginner)$")
+
+# ---------------------------------------------------------------- phone mode / access key
+PHONE_MODE = False
+KEY_FILE = os.path.join(ROOT, ".access_key")
+COOKIE = "howsitgo_key"
+PUBLIC_PATHS = ("/static/manifest.webmanifest", "/static/icons/")
+
+
+def access_key() -> str:
+    if not os.path.exists(KEY_FILE):
+        with open(KEY_FILE, "w") as f:
+            f.write(secrets.token_urlsafe(12))
+        os.chmod(KEY_FILE, 0o600)
+    with open(KEY_FILE) as f:
+        return f.read().strip()
+
+
+LOCKED_PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<body style="background:#070a12;color:#e8e3d3;font:16px system-ui;display:grid;place-items:center;height:90vh;text-align:center">
+<div><h2>HowsItGo?</h2><p>This receiver is locked.<br>Scan the QR code shown in the terminal on your Mac.</p></div>"""
+
+
+@app.middleware("http")
+async def require_key(request: Request, call_next):
+    if not PHONE_MODE or (request.client and request.client.host in ("127.0.0.1", "::1")):
+        return await call_next(request)
+    path = request.url.path
+    if path.startswith(PUBLIC_PATHS):
+        return await call_next(request)
+    key = access_key()
+    given = request.query_params.get("key")
+    if given is not None and secrets.compare_digest(given, key):
+        resp = RedirectResponse("/", status_code=303)
+        resp.set_cookie(COOKIE, key, max_age=365 * 86400, httponly=True, samesite="lax")
+        return resp
+    if secrets.compare_digest(request.cookies.get(COOKIE, ""), key):
+        return await call_next(request)
+    if path.startswith("/api/"):
+        return JSONResponse({"detail": "locked"}, status_code=401)
+    return HTMLResponse(LOCKED_PAGE, status_code=401)
 
 
 def piece_dir(pid: str) -> str:
@@ -62,9 +110,14 @@ def worker() -> None:
             write_status(d, state="running", progress=0.01, message="starting")
             src = opts.get("source")
             if opts.get("url"):
-                write_status(d, message="downloading")
-                src = audio_io.fetch_url(opts["url"], d)
-                write_status(d, source=os.path.basename(src))
+                write_status(d, message="downloading audio from the link", progress=0.01)
+                src, page_title = audio_io.fetch_url(opts["url"], d)
+                if page_title and not opts.get("title_given"):
+                    opts["title"] = page_title
+                    write_status(d, title=page_title)
+            write_status(d, message="converting audio")
+            src = audio_io.normalize_audio(src)
+            write_status(d, source=os.path.basename(src))
 
             def prog(stage, frac, msg):
                 if frac >= 0:
@@ -127,6 +180,7 @@ async def create_piece(file: UploadFile | None = File(None), url: str = Form("")
         opts["url"] = url.strip()
         default_title = os.path.splitext(os.path.basename(url.split("?")[0]))[0] or "Link"
     opts["title"] = title.strip() or default_title
+    opts["title_given"] = bool(title.strip())
     write_status(d, state="queued", progress=0.0, message="waiting in queue", title=opts["title"],
                  created=time.time(), source=os.path.basename(opts.get("source", "")))
     jobs.put((pid, opts))
@@ -175,5 +229,53 @@ def delete_piece(pid: str):
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+def lan_addresses() -> list[str]:
+    addrs = []
+    try:
+        name = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True,
+                              timeout=3).stdout.strip()
+        if name:
+            addrs.append(f"{name}.local")
+    except Exception:
+        pass
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))  # no packet is sent; picks the LAN interface
+        addrs.insert(0, s.getsockname()[0])
+        s.close()
+    except OSError:
+        pass
+    return addrs
+
+
+def main() -> None:
+    global PHONE_MODE
+    ap = argparse.ArgumentParser(description="HowsItGo? server")
+    ap.add_argument("--phone", action="store_true", help="also serve phones/tablets on the same Wi-Fi")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)))
+    args = ap.parse_args()
+    PHONE_MODE = args.phone
+    host = "0.0.0.0" if args.phone else "127.0.0.1"
+    print(f"\n  HowsItGo? on this Mac:  http://127.0.0.1:{args.port}")
+    if args.phone:
+        key = access_key()
+        addrs = lan_addresses()
+        if addrs:
+            url = f"http://{addrs[0]}:{args.port}/?key={key}"
+            print(f"  On your phone (same Wi-Fi): {url}")
+            for a in addrs[1:]:
+                print(f"                         or: http://{a}:{args.port}/?key={key}")
+            try:
+                import qrcode
+                q = qrcode.QRCode(border=1)
+                q.add_data(url)
+                q.print_ascii(invert=True)
+            except ImportError:
+                pass
+            print("  Then use Share > Add to Home Screen for an app icon.")
+            print("  Anyone without the key gets a locked page. New key: delete .access_key and restart.\n")
+    uvicorn.run(app, host=host, port=args.port, log_level="warning")
+
+
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("PORT", 8000)))
+    main()

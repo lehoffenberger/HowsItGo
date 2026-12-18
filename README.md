@@ -20,9 +20,37 @@ python3.11 -m venv .venv
 .venv/bin/python server.py                         # open http://127.0.0.1:8000
 ```
 
-Then **+ New transcription** → upload a file, paste a link, or record from the microphone.
-Optional: `brew install ffmpeg` to read `.m4a`/`.aac`/`.webm`; `pip install yt-dlp` to read audio from web
-pages (only for audio you have the right to download).
+Then **Tune in a song** → upload a file or voice memo, paste a YouTube (or other) link, or record from
+the microphone.
+
+For voice memos and links, install the converters: `brew install ffmpeg deno`. ffmpeg reads any format
+(`.m4a` voice memos, `.aac`, `.ogg`, `.webm`, video files…). [yt-dlp](https://github.com/yt-dlp/yt-dlp)
+(in `requirements.txt`) fetches audio from YouTube and most video/audio sites; it needs deno for YouTube.
+Links are limited to 15 minutes. Only use audio you have the right to download.
+
+### On your phone
+
+```bash
+.venv/bin/python server.py --phone      # listens on your Wi-Fi network and prints a QR code
+```
+
+1. Scan the QR code with the phone (same Wi-Fi as the Mac). The link carries a private access key, which
+   is stored in `.access_key` and remembered by the phone's browser. Without it the server answers 401.
+2. In Safari: **Share → Add to Home Screen**. HowsItGo? opens full screen like an app.
+3. To transcribe a voice memo: in Voice Memos, **Share → Save to Files**, then upload it in HowsItGo?.
+   Browsers allow microphone recording only on `localhost` or HTTPS, so **Record** is disabled over plain
+   Wi-Fi http.
+
+The Mac does the transcription, so it must be on and running the server. To use it away from home, put
+both devices on [Tailscale](https://tailscale.com) and run `tailscale serve 8000` for an HTTPS address
+(which also enables in-app recording).
+
+### Design
+
+The player is styled as a radio tuned to a tonal field: the difficulty levels are bands, each part is a
+channel with its own level meter, speed is a tuning dial, and the **Tonal field** panel is a circle of
+fifths (major outer ring, relative minors inside) whose needle swings to the current chord. Node size
+shows how much of the piece sits on each chord, and the shaded wedge is the home key's region.
 
 Command line:
 
@@ -100,3 +128,4 @@ mixes, and a Master score that needs some hand-correction on dense full-band mix
   followed by the beat grid but written as one tempo.
 - Quintuplets and other non-triplet tuplets are not notated.
 - No in-app editing of the transcription yet; the player cannot yet play the original recording in sync.
+- Transcription runs on the Mac (Demucs, CREPE and Basic Pitch are too heavy for a phone).

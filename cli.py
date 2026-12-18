@@ -2,6 +2,8 @@
 
   python cli.py transcribe song.mp3 -o out/song          # full pipeline
   python cli.py transcribe song.mp3 --engine classic     # pure DSP (no ML models)
+  python cli.py transcribe "https://www.youtube.com/watch?v=..."   # links (yt-dlp)
+  python cli.py transcribe "Voice Memo.m4a"               # anything ffmpeg can read
   python cli.py rebuild out/song                         # re-arrange levels from analysis.json
 """
 import argparse
@@ -9,7 +11,9 @@ import json
 import os
 import sys
 
-from audio2score import LEVELS, pipeline
+import shutil
+
+from audio2score import LEVELS, audio_io, pipeline
 
 
 def main() -> None:
@@ -26,9 +30,19 @@ def main() -> None:
     args = ap.parse_args()
 
     if args.cmd == "transcribe":
-        name = os.path.splitext(os.path.basename(args.audio))[0]
-        out = args.out or os.path.join("out", name)
-        score = pipeline.run(args.audio, out, engine=args.engine, title=args.title, meter=args.meter)
+        src, title = args.audio, args.title
+        name = os.path.splitext(os.path.basename(src))[0]
+        if src.startswith(("http://", "https://")):
+            out = args.out or os.path.join("out", "link")
+            src, page_title = audio_io.fetch_url(src, out)
+            title = title or page_title
+        else:
+            out = args.out or os.path.join("out", name)
+            os.makedirs(out, exist_ok=True)
+            if os.path.splitext(src)[1].lower() not in audio_io.NATIVE_EXTS:
+                src = shutil.copy(src, os.path.join(out, "source" + os.path.splitext(src)[1].lower()))
+        src = audio_io.normalize_audio(src)
+        score = pipeline.run(src, out, engine=args.engine, title=title or name, meter=args.meter)
     else:
         out = args.folder
         with open(os.path.join(out, "analysis.json")) as f:
