@@ -96,16 +96,22 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
     # ---- 3. melody
     progress("melody", 0.5, "melody pitch tracking")
     melody: list[Note] = []
+    f0_eng = "auto" if use_ml else "pyin"
+    curves: dict[str, tuple] = {}   # f0 curves, re-segmented once tempo and key are known
     vocal_present = separated and level["vocals"] > 0.12
     if vocal_present:
-        melody = pitch.transcribe_mono(stems["vocals"], sr, 75.0, 1100.0, "auto" if use_ml else "pyin")
+        curves["melody"] = (pitch.track_f0(stems["vocals"], sr, 75.0, 1100.0, f0_eng), stems["vocals"])
+        melody = pitch.segment_notes(*curves["melody"][0][:2], curves["melody"][0][3], stems["vocals"], sr)
         engines["melody"] = ("crepe" if use_ml and pitch.crepe_available() else "pyin") + " on vocals"
+        if not melody:
+            curves.pop("melody")
     if not melody:
         if acc:
             melody, acc = polyphonic.skyline(acc, top=True, min_pitch=55)
             engines["melody"] = "top line of accompaniment"
         else:
-            melody = pitch.transcribe_mono(stems["vocals"], sr, 75.0, 1100.0, "auto" if use_ml else "pyin")
+            curves["melody"] = (pitch.track_f0(stems["vocals"], sr, 75.0, 1100.0, f0_eng), stems["vocals"])
+            melody = pitch.segment_notes(*curves["melody"][0][:2], curves["melody"][0][3], stems["vocals"], sr)
             engines["melody"] = "pitch tracking on harmonic part"
     melody = polyphonic.drop_outliers(melody)
     if not separated:
@@ -115,7 +121,8 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
     progress("bass", 0.62, "bass line")
     bass: list[Note] = []
     if separated and level["bass"] > 0.08:
-        bass = pitch.transcribe_mono(stems["bass"], sr, 30.0, 400.0, "auto" if use_ml else "pyin", min_dur=0.08)
+        curves["bass"] = (pitch.track_f0(stems["bass"], sr, 30.0, 400.0, f0_eng), stems["bass"])
+        bass = pitch.segment_notes(*curves["bass"][0][:2], curves["bass"][0][3], stems["bass"], sr, min_dur=0.08)
         bass = [b for b in bass if b.midi <= 67]
         engines["bass"] = "pitch tracking on bass stem"
     elif not separated and acc:
@@ -148,7 +155,29 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
     progress("chords", 0.88, "key and chords")
     harm_mix = (stems["other"] + 0.6 * stems["bass"]) if separated else stems["other"]
     chroma = harmony.beat_chroma(harm_mix, sr, grid.times)
-    tonic, mode = harmony.detect_key(chroma.sum(axis=1) if chroma.size else np.ones(12))
+    key_profile = chroma.sum(axis=1) if chroma.size else np.ones(12)
+    key_profile = key_profile / (key_profile.sum() or 1.0)
+    # The tune says a lot about the key, and with little accompaniment (a cappella, voice memos) it is
+    # nearly all there is. Use the notes' own pitch classes (from f0, so no overtone bias towards the
+    # fifth, which chroma of a voice has), weighted by duration.
+    tune = np.zeros(12)
+    for n in melody + bass:
+        tune[n.midi % 12] += (n.offset - n.onset) * (0.5 if n in bass else 1.0)
+    if tune.sum() > 0:
+        accomp = level["other"] + level["bass"] if separated else 1.0
+        w = 0.4 if accomp > 0.3 else 1.0 if accomp > 0.1 else 3.0
+        key_profile = key_profile + w * tune / tune.sum()
+    tonic, mode = harmony.detect_key(key_profile)
+    # re-segment pitch-tracked lines now that tempo and key are known (note-level autotune)
+    spb = 60.0 / grid.bpm
+    scale = harmony.scale_pcs(tonic, mode)
+    if "melody" in curves:
+        (t_, f_, _, e_), y_ = curves["melody"]
+        melody = polyphonic.drop_outliers(pitch.segment_notes(t_, f_, e_, y_, sr, spb=spb, scale=scale)) or melody
+    if "bass" in curves:
+        (t_, f_, _, e_), y_ = curves["bass"]
+        bass = [b for b in pitch.segment_notes(t_, f_, e_, y_, sr, spb=spb, scale=scale, min_dur=0.08) if b.midi <= 67]
+    log(f"notes: melody {len(melody)}, bass {len(bass)}, accompaniment {len(acc)} at {grid.bpm:.0f} bpm")
     bt = (np.clip(grid.times, 0, duration) * sr).astype(int)
     energy = np.array([audio_io.rms(harm_mix[a:b]) for a, b in zip(bt[:-1], bt[1:])])
     bass_pc = None
@@ -161,7 +190,7 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
                 bass_pc[k] = nt.midi % 12
     chords = harmony.recognize_chords(chroma, energy, grid.beats_per_bar, bass_pc)
 
-    # swing (estimated on master-resolution onsets)
+    # swing (estimated on full-resolution onsets)
     all_on = np.concatenate([grid.to_beats([n.onset for n in melody]) if melody else [],
                              grid.to_beats([h["t"] for h in hits if h["drum"] == "hat"]) if hits else []])
     swing = rhythm.detect_swing(all_on) if len(all_on) else False

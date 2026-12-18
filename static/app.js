@@ -5,8 +5,9 @@
  */
 (() => {
   "use strict";
-  const LEVELS = ["beginner", "easy", "medium", "hard", "master"];
-  const LEVEL_LABEL = { beginner: "Beginner", easy: "Easy", medium: "Medium", hard: "Hard", master: "Master" };
+  const LEVELS = ["easy", "medium", "hard"];
+  const LEVEL_LABEL = { easy: "Easy", medium: "Medium", hard: "Hard" };
+  const OLD_LEVEL = { beginner: "easy", master: "hard" };   // levels from earlier versions
   const PART_COLORS = { melody: "var(--c-melody)", chords: "var(--c-chords)", bass: "var(--c-bass)", drums: "var(--c-drums)" };
   const NOTE_NAMES_FLAT = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
   const NOTE_NAMES_SHARP = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
@@ -15,7 +16,7 @@
   const $ = (id) => document.getElementById(id);
 
   const S = {
-    pieceId: null, score: null, level: localStorage.getItem("level") || "medium",
+    pieceId: null, score: null, level: OLD_LEVEL[localStorage.getItem("level")] || localStorage.getItem("level") || "medium",
     xml: {}, parts: {}, speed: 1, loop: { on: false, from: 1, to: 4 },
     tk: null, spans: [], measures: [], active: new Set(), nowMeasure: -1, anchorBar: null,
     toneParts: [], synths: {}, channels: {}, metro: null, metroLoop: null, renderToken: 0,
@@ -645,9 +646,9 @@
     box.innerHTML = "";
     const items = L ? L.polyrhythms : [];
     if (!items.length) {
-      const anyMaster = S.score && S.score.levels.master.polyrhythms.length;
-      box.innerHTML = `<p class="hint">${anyMaster && S.level !== "master" && S.level !== "hard"
-        ? "None at this level: tuplets are written as straight rhythms here. Switch to Hard or Master to see them."
+      const anyHard = S.score && S.score.levels.hard && S.score.levels.hard.polyrhythms.length;
+      box.innerHTML = `<p class="hint">${anyHard && S.level !== "hard"
+        ? "None at this level: tuplets are written as straight rhythms here. Switch to Hard to see them."
         : "None detected."}</p>`;
       return;
     }
@@ -667,7 +668,7 @@
     const rows = [
       ["Tempo", `${Math.round(sc.bpm)} bpm`], ["Meter", `${sc.beats_per_bar}/4`],
       ["Key", `${keyNames[sc.key.tonic]} ${sc.key.mode}`], ["Length", `${Math.floor(sc.duration / 60)}:${String(Math.round(sc.duration % 60)).padStart(2, "0")}`],
-      ["Bars", lv() ? lv().n_bars : "–"], ["Swing", lv() && sc.levels.master && (sc.levels.hard.swing) ? "yes" : "no"],
+      ["Bars", lv() ? lv().n_bars : "–"], ["Swing", Object.values(sc.levels).some((l) => l.swing) ? "yes" : "no"],
     ];
     for (const [k, v] of Object.entries(sc.engines || {})) rows.push([k[0].toUpperCase() + k.slice(1), v]);
     $("info").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
@@ -806,10 +807,11 @@
     $("empty").classList.add("hidden");
     const keep = S.parts;
     S.parts = {};
-    for (const l of LEVELS) for (const p of S.score.levels[l].parts) {
+    for (const l of LEVELS) for (const p of (S.score.levels[l] || { parts: [] }).parts) {
       if (!S.parts[p.id]) S.parts[p.id] = keep[p.id] ? { ...keep[p.id], solo: false } : { name: p.name, show: true, play: true, solo: false, vol: 0 };
     }
-    S.loop = { on: false, from: 1, to: Math.min(4, S.score.levels.master.n_bars) };
+    if (!LEVELS.includes(S.level) || !S.score.levels[S.level]) S.level = LEVELS.find((l) => S.score.levels[l]) || "medium";
+    S.loop = { on: false, from: 1, to: Math.min(4, Object.values(S.score.levels)[0].n_bars) };
     $("loopOn").checked = false;
     setSpeed(Math.round(S.speed * 100));
     renderInfo();

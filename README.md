@@ -2,7 +2,7 @@
 
 *"How's it go?"* — play it a song and it shows you how it goes.
 
-Turn a recording into sheet music at five difficulty levels — **Beginner, Easy, Medium, Hard, Master** —
+Turn a recording into sheet music at three difficulty levels — **Easy, Medium, Hard** —
 with separate **melody, piano/chords, bass and drum** parts, then practice with a player that highlights
 notes as they play, changes speed, loops bars, and lets you show/mute/solo each part.
 
@@ -80,11 +80,14 @@ The MusicXML files open in MuseScore, Finale, Sibelius, Dorico, etc.
 1. **Source separation** – [Demucs](https://github.com/facebookresearch/demucs) splits the mix into drums /
    bass / vocals / other. Classic fallback: harmonic–percussive separation (median filtering of the STFT).
 2. **Melody** – pitch tracking on the vocal stem ([CREPE](https://github.com/maxrdz/torchcrepe), or pYIN),
-   then the f0 curve is cut into notes (pitch hysteresis + re-articulation onsets with an energy dip).
+   then a note-level autotune turns the f0 curve into notes: a Viterbi decoder over semitones where
+   changing note costs about a fifth of a beat of being a semitone off, so vibrato, scoops, slides and
+   drift are absorbed into the held note, and notes sung between two semitones lean towards the key.
+   Repeated syllables on one pitch are split at consonant gaps and onsets with an energy dip.
    Instrumental tracks use the top line of the polyphonic transcription, with overtone "ghost notes" removed.
 3. **Chords / accompaniment** – [Basic Pitch](https://github.com/spotify/basic-pitch) polyphonic notes.
    Classic fallback: constant-Q transform + harmonic summation with iterative harmonic subtraction.
-4. **Bass** – pitch tracking on the bass stem.
+4. **Bass** – pitch tracking on the bass stem, segmented the same way.
 5. **Drums** – semi-adaptive NMF: the drum spectrogram is factored into kick / snare / hi-hat templates that
    adapt to the kit, plus free components that absorb bleed. Peaks of each activation row are hits;
    their height gives velocity (ghost notes vs accents); slow decay on the hat row = crash.
@@ -92,21 +95,23 @@ The MusicXML files open in MuseScore, Finale, Sibelius, Dorico, etc.
    harmonic change, then a **phase calibration** that shifts the grid onto the actual attacks.
 7. **Key & chords** – Krumhansl–Schmuckler key profiles; beat-synchronous chroma matched against
    maj/min/7/maj7/m7/dim/sus4 templates, smoothed by a Viterbi HMM that prefers changes on downbeats.
-8. **Quantization with tuplets** – for every beat of every part, choose the subdivision (1, 2, 4, 8 or
+8. **Quantization with tuplets** – for every beat of every part, choose the subdivision (1, 2, 4 or
    triplet 3, 6, or quarter-note triplets over 2 beats) minimising timing error (in ms) + a complexity cost.
    This per-part, per-beat choice is what makes polyrhythms representable — and detectable.
 9. **Arranging the levels** (all from one analysis):
 
 | | Rhythm grid | Melody | Piano | Bass | Drums |
 |---|---|---|---|---|---|
-| **Master** | 32nds, triplets, sextuplets | every note | transcribed voicings (up to 6+4 notes) | every note | full kit, ghost notes, crashes |
-| **Hard** | 16ths, triplets | ornaments removed | transcribed, max 3+2 notes | short notes removed | no ghost notes |
-| **Medium** | 8ths | short unimportant notes removed | generated triads + roots, re-struck each half bar | 8ths | kick/snare/hat on 8ths |
-| **Easy** | quarters | one note per beat, within an octave | triad held per chord, root in LH | one note per beat | kick/snare on beats, steady hats |
-| **Beginner** | half notes | one note per half bar, narrow range | left-hand roots only | one note per half bar | kick/snare on beats |
+| | Rhythm grid | Melody and bass | Piano | Drums |
+|---|---|---|---|---|
+| **Hard** | 16ths, triplets, sextuplets | every note (flickers under ~1/8 beat folded in) | transcribed voicings (up to 5+4 notes) | full kit, ghost notes, crashes |
+| **Medium** | 16ths, 8th-note triplets | notes shorter than a 16th folded into neighbours | transcribed, max 3+2 notes | no ghost notes |
+| **Easy** | 8ths | notes shorter than an 8th folded into neighbours | generated triads + root, struck each bar | no ghost notes, crashes on downbeats |
 
-Note importance = metric position + duration + loudness + "is it a chord tone". Swing is detected and
-written as straight 8ths with a *Swing* marking below Master (the player swings them back).
+Simplifying keeps the tune: a short note is merged with its neighbour and the more important of the two
+pitches survives at its own place in the bar (importance = metric position + length + loudness + "is it a
+chord tone"), so runs become 8ths on the beat and grace notes disappear without moving the downbeat.
+Swing is detected and written as straight 8ths with a *Swing* marking below Hard (the player swings them back).
 
 10. **Engraving** – music21 → MusicXML (events split at bar lines and tuplet boundaries, rests aligned);
     the player renders with [Verovio](https://www.verovio.org) and plays with [Tone.js](https://tonejs.github.io).
@@ -114,7 +119,7 @@ written as straight 8ths with a *Swing* marking below Master (the player swings 
 ## Accuracy
 
 `tests/make_test_song.py` synthesizes a 16-bar song with known notes (including a 3:2 triplet passage);
-`tests/evaluate.py` scores a transcription against it. On that song (ML engine, Master level):
+`tests/evaluate.py` scores a transcription against it. On that song (ML engine, Hard level):
 
 | | F1 |
 |---|---|
@@ -131,7 +136,10 @@ written as straight 8ths with a *Swing* marking below Master (the player swings 
 ```
 
 Synthetic audio is much easier than real recordings. Expect good results on solo instruments and clear
-mixes, and a Master score that needs some hand-correction on dense full-band mixes.
+mixes, and a Hard score that needs some hand-correction on dense full-band mixes.
+
+`tests/vocal_check.py` synthesizes a sung line with vibrato, scoops, slides, drift and consonants and scores
+the note segmenter on it (F1 1.00, 27 of 27 notes; the previous hysteresis segmenter found 66 notes).
 
 ## Limitations / next steps
 

@@ -1,9 +1,10 @@
-"""Stage 2: raw analysis -> five arrangements (master, hard, medium, easy, beginner).
+"""Stage 2: raw analysis -> three arrangements (hard, medium, easy).
 
 Every level starts from the same raw notes and differs in:
-  * which notes survive (importance = metric position + duration + loudness + chord-tone),
+  * how short a note may be before it is folded into a neighbour (reduce_line keeps the rhythm and
+    the contour of the tune: the more important pitch survives, at its own place in the bar),
   * how finely the rhythm is quantized (and whether tuplets are allowed),
-  * how the accompaniment is written (transcribed voicings -> generated triads -> single roots),
+  * how the accompaniment is written (transcribed voicings -> fewer voices -> generated triads),
   * how much of the drum kit is kept.
 """
 from __future__ import annotations
@@ -181,45 +182,51 @@ def voice_line(qev: list[QEvent], mono: bool, gap_fill: Fraction, windows: list[
     return [q for q in merged if q.end > q.start]
 
 
-def skeleton(notes: list[Ev], slot: int, n_beats: int, ct: ChordTrack, merge_same: bool = False) -> list[QEvent]:
-    """One note per slot: the note that best represents that stretch of time."""
-    out: list[QEvent] = []
-    srcs: list[Ev] = []
-    for b0 in range(0, n_beats, slot):
-        b1 = b0 + slot
-        cands = [n for n in notes if n.s < b1 - 0.12 and n.e > b0 + 0.12]
-        if not cands:
-            continue
+def reduce_line(notes: list[Ev], min_len: float, bpb: int, ct: ChordTrack, max_gap: float = 0.25) -> list[Ev]:
+    """Simplify a line without losing its tune.
 
-        def score(n: Ev) -> float:
-            ov = (min(n.e, b1) - max(n.s, b0)) / slot
-            return ov + 0.5 * (abs(n.s - b0) < 0.3) + 0.3 * ct.is_chord_tone(n.pitches[0], b0) + 0.2 * n.vel + 0.2 * n.imp
+    Notes shorter than `min_len` beats are merged with an adjacent neighbour (the shorter one, so runs
+    pair up: four 16ths become two 8ths on the 8th-note positions). Of the two pitches the more important
+    one survives (metric position, length, loudness, chord tone), and it keeps its own start: a grace
+    note before a downbeat is given to the note before it rather than pulling the downbeat early.
+    """
+    ns = [Ev(n.s, n.e, n.pitches, (), n.vel) for n in sorted(notes, key=lambda e: e.s)]
+    imp = lambda n: importance(n, bpb, ct)  # noqa: E731
+    while True:
+        short = sorted((i for i, n in enumerate(ns) if n.e - n.s < min_len - 1e-6), key=lambda i: ns[i].e - ns[i].s)
+        for i in short:
+            n = ns[i]
+            left = i - 1 if i > 0 and n.s - ns[i - 1].e < max_gap else None
+            right = i + 1 if i + 1 < len(ns) and ns[i + 1].s - n.e < max_gap else None
+            if left is None and right is None:
+                continue
+            if left is None or right is None:
+                j = right if left is None else left
+            else:
+                j = left if ns[left].e - ns[left].s <= ns[right].e - ns[right].s else right
+            a, b = (j, i) if j < i else (i, j)
+            A, B = ns[a], ns[b]
+            if imp(A) >= imp(B):                      # earlier note absorbs the later one
+                ns[a:b + 1] = [Ev(A.s, B.e, A.pitches, (), max(A.vel, B.vel))]
+            else:                                    # later note wins: earlier one's time goes back
+                if a > 0 and A.s - ns[a - 1].e < max_gap:
+                    ns[a - 1] = Ev(ns[a - 1].s, A.e, ns[a - 1].pitches, (), ns[a - 1].vel)
+                del ns[a]
+            break
+        else:
+            break
+    # isolated short notes: strong ones stay (quantizing gives them a readable length), the rest go
+    return [n for n in ns if n.e - n.s >= min_len - 1e-6 or imp(n) >= 0.45]
 
-        best = max(cands, key=score)
-        if out and out[-1].end == b0 and (srcs[-1] is best or (merge_same and out[-1].pitches == best.pitches)):
-            out[-1].end = Fraction(b1)
-            continue
-        out.append(QEvent(Fraction(b0), Fraction(b1), best.pitches, (), best.vel))
-        srcs.append(best)
-    return out
 
-
-def clamp_range(evs: list[QEvent], span: int) -> None:
-    """Fold notes by octaves into a range of `span` semitones around the line's median."""
+def fold_outliers(evs: list[QEvent], span: int) -> None:
+    """Move only the notes that stick out of a `span`-semitone window around the median by octaves."""
     ps = [p for e in evs for p in e.pitches]
     if not ps:
         return
-    lo = int(np.median(ps)) - span // 2
-    hi = lo + span
+    med = float(np.median(ps))
     for e in evs:
-        new = []
-        for p in e.pitches:
-            while p < lo:
-                p += 12
-            while p > hi:
-                p -= 12
-            new.append(p)
-        e.pitches = tuple(new)
+        e.pitches = tuple(p + 12 if p < med - span / 2 else p - 12 if p > med + span / 2 else p for p in e.pitches)
 
 
 def voicing(root: int, quality: str, prev: tuple[int, ...] | None, sevenths: bool) -> tuple[int, ...]:
@@ -257,35 +264,26 @@ def bass_root(root: int) -> int:
 # level builders per part
 # --------------------------------------------------------------------------------------
 
+# shortest note kept as its own note (beats); shorter ones are folded into a neighbour
+MIN_LEN = {"hard": 0.12, "medium": 0.25, "easy": 0.5}
+
+
 def _gap(level: str, part: str = "melody") -> Fraction:
     """Gaps shorter than this are absorbed into the previous note (fewer tiny rests)."""
-    if part != "melody" and level in ("master", "hard"):
+    if part != "melody" and level == "hard":
         return Fraction(1, 2)
-    return {"master": Fraction(1, 4), "hard": Fraction(1, 4), "medium": Fraction(1, 2),
-            "easy": Fraction(1), "beginner": Fraction(2)}[level]
+    return {"hard": Fraction(1, 4), "medium": Fraction(1, 2), "easy": Fraction(1)}[level]
 
 
 def build_melody(raw: list[Ev], level: str, ctx) -> Part | None:
     if not raw:
         return None
     n_beats, bpb, grid, ct = ctx["n_beats"], ctx["bpb"], ctx["grid"], ctx["ct"]
-    for ev in raw:
-        ev.imp = importance(ev, bpb, ct)
-    spec = GRIDS[level]
-    if level in ("easy", "beginner"):
-        slot = 1 if level == "easy" else (2 if bpb % 2 == 0 else bpb)
-        evs = skeleton(raw, slot, n_beats, ct, merge_same=(level == "beginner"))
-        clamp_range(evs, 12 if level == "easy" else 9)
-        windows = [Window(b, 1, 1) for b in range(n_beats)]
-    else:
-        notes = raw
-        if level == "hard":
-            notes = [n for i, n in enumerate(raw) if not (n.e - n.s < 0.12 and i + 1 < len(raw)
-                                                           and raw[i + 1].s - n.e < 0.15)]
-        elif level == "medium":
-            notes = [n for n in raw if (n.e - n.s) >= 0.3 or n.imp >= 0.55]
-        q, windows = quantize(notes, spec, n_beats, bpb, grid)
-        evs = voice_line([a for a, _ in q], True, _gap(level), windows)
+    notes = reduce_line(raw, MIN_LEN[level], bpb, ct)
+    q, windows = quantize(notes, GRIDS[level], n_beats, bpb, grid)
+    evs = voice_line([a for a, _ in q], True, _gap(level), windows)
+    if level == "easy":
+        fold_outliers(evs, 19)
     clef = "treble" if not evs or np.median([p for e in evs for p in e.pitches]) >= 57 else "bass"
     return Part("melody", PART_NAMES["melody"], [Staff("main", clef, evs)], windows)
 
@@ -294,28 +292,18 @@ def build_bass(raw: list[Ev], level: str, ctx) -> Part | None:
     if not raw:
         return None
     n_beats, bpb, grid, ct = ctx["n_beats"], ctx["bpb"], ctx["grid"], ctx["ct"]
-    for ev in raw:
-        ev.imp = importance(ev, bpb, ct)
-    spec = GRIDS[level]
-    if level in ("easy", "beginner"):
-        slot = 1 if level == "easy" else (2 if bpb % 2 == 0 else bpb)
-        evs = skeleton(raw, slot, n_beats, ct, merge_same=True)
-        for e in evs:  # keep it in a comfortable bass-clef range
-            e.pitches = tuple(p + 12 * ((40 - p + 11) // 12) if p < 40 else p - 12 * ((p - 55 + 11) // 12) if p > 55 else p
-                              for p in e.pitches)
-        windows = [Window(b, 1, 1) for b in range(n_beats)]
-    else:
-        notes = raw
-        if level == "hard":
-            notes = [n for n in raw if n.e - n.s >= 0.12]
-        elif level == "medium":
-            notes = [n for n in raw if (n.e - n.s) >= 0.3 or n.imp >= 0.6]
-        q, windows = quantize(notes, spec, n_beats, bpb, grid)
-        evs = voice_line([a for a, _ in q], True, _gap(level, "bass"), windows)
+    notes = reduce_line(raw, MIN_LEN[level], bpb, ct)
+    q, windows = quantize(notes, GRIDS[level], n_beats, bpb, grid)
+    evs = voice_line([a for a, _ in q], True, _gap(level, "bass"), windows)
+    if level == "easy":  # keep it in a comfortable bass-clef range
+        for e in evs:
+            e.pitches = tuple(p + 12 if p < 36 else p - 12 if p > 57 else p for p in e.pitches)
     return Part("bass", PART_NAMES["bass"], [Staff("main", "bass", evs)], windows)
 
 
 def _generated_accompaniment(level: str, ctx) -> Part | None:
+    """Triads (sevenths above Easy) voiced close to each other, root in the left hand; struck on every
+    bar (Easy) or half bar (Medium/Hard) that the chord lasts."""
     ct: ChordTrack = ctx["ct"]
     bpb, n_beats = ctx["bpb"], ctx["n_beats"]
     segs = [c for c in ct.segs if c["start"] < n_beats]
@@ -323,54 +311,31 @@ def _generated_accompaniment(level: str, ctx) -> Part | None:
         return None
     rh, lh = [], []
     prev = None
-    sevenths = level in ("master", "hard")
+    every = bpb if level == "easy" or bpb % 2 else bpb // 2
     for c in segs:
         s, e = max(0, c["start"]), min(n_beats, c["end"])
         if e <= s:
             continue
-        if level == "beginner":
-            # one root per bar (two in 4/4 if the chord changes mid-bar)
-            pass
-        v = voicing(c["root"], c["quality"], prev, sevenths)
+        v = voicing(c["root"], c["quality"], prev, level != "easy")
         prev = v
         root = bass_root(c["root"])
-        if level in ("easy", "beginner"):
-            strikes = [s]
-        else:  # re-strike on each half bar the chord spans
-            half = bpb // 2 if bpb % 2 == 0 else bpb
-            strikes = sorted({s} | {b for b in range(s, e) if b % half == 0})
+        strikes = sorted({s} | {b for b in range(s, e) if b % every == 0})
         for a, b in zip(strikes, strikes[1:] + [e]):
-            if level != "beginner":
-                rh.append(QEvent(Fraction(a), Fraction(b), v, (), 0.6))
+            rh.append(QEvent(Fraction(a), Fraction(b), v, (), 0.6))
             lh.append(QEvent(Fraction(a), Fraction(b), (root,), (), 0.7))
-    if level == "beginner":
-        # simplify to at most one root per bar (or per half bar in even meters)
-        slot = 2 if bpb % 2 == 0 else bpb
-        out = []
-        for b0 in range(0, n_beats, slot):
-            here = [q for q in lh if q.start <= b0 < q.end] or [q for q in lh if b0 <= q.start < b0 + slot]
-            if not here:
-                continue
-            p = here[0].pitches
-            if out and out[-1].pitches == p and out[-1].end == b0 and (b0 % bpb) != 0:
-                out[-1].end = Fraction(b0 + slot)
-            else:
-                out.append(QEvent(Fraction(b0), Fraction(b0 + slot), p, (), 0.7))
-        return Part("chords", "Piano (left hand)", [Staff("lh", "bass", out)],
-                    [Window(b, 1, 1) for b in range(n_beats)])
     return Part("chords", PART_NAMES["chords"], [Staff("rh", "treble", rh), Staff("lh", "bass", lh)],
                 [Window(b, 1, 1) for b in range(n_beats)])
 
 
 def build_chords(raw: list[Ev], level: str, ctx) -> Part | None:
-    if level in ("medium", "easy", "beginner") or not raw:
+    if level == "easy" or not raw:
         return _generated_accompaniment(level, ctx)
     n_beats, bpb, grid = ctx["n_beats"], ctx["bpb"], ctx["grid"]
     notes = raw
-    if level == "hard":
+    if level == "medium":
         notes = [n for n in raw if (n.e - n.s) >= 0.15 or n.vel >= 0.5]
     q, windows = quantize(notes, GRIDS[level], n_beats, bpb, grid, cluster_s=0.06)
-    max_rh, max_lh = (6, 4) if level == "master" else (3, 2)
+    max_rh, max_lh = (5, 4) if level == "hard" else (3, 2)
     staves = []
     for sid, clef, sel, cap in (("rh", "treble", lambda p: p >= 60, max_rh), ("lh", "bass", lambda p: p < 60, max_lh)):
         hand = [QEvent(a.start, a.end, tuple(p for p in a.pitches if sel(p)), (), a.vel) for a, _ in q]
@@ -389,21 +354,11 @@ def build_drums(raw: list[tuple[float, str, float]], level: str, ctx) -> Part | 
         return None
     n_beats, bpb, grid = ctx["n_beats"], ctx["bpb"], ctx["grid"]
     hits = [(b, d, v) for b, d, v in raw]
-    if level in ("hard", "medium", "easy", "beginner"):
+    if level in ("medium", "easy"):   # no ghost notes
         hits = [(b, d, v) for b, d, v in hits if not (d == "snare" and v < 0.3)]
-    if level in ("medium", "easy", "beginner"):
+    if level == "easy":                # crashes only on downbeats, otherwise they're hats
         hits = [(b, "crash" if d == "crash" and abs(b % bpb) < 0.2 else ("hat" if d == "crash" else d), v)
                 for b, d, v in hits]
-    if level in ("easy", "beginner"):
-        near = lambda b: abs(b - round(b)) < 0.18  # noqa: E731
-        ks = [(float(round(b)), d, v) for b, d, v in hits if d in ("kick", "snare") and near(b)]
-        if level == "easy":
-            hat_beats = {round(b) for b, d, _ in hits if d == "hat"}
-            if len(hat_beats) > 0.4 * n_beats:
-                ks += [(float(b), "hat", 0.6) for b in range(n_beats)
-                       if any(abs(b - hb) <= 1 for hb in hat_beats)]
-            ks += [(float(round(b)), "crash", v) for b, d, v in hits if d == "crash" and near(b)]
-        hits = ks
     evs = [Ev(b, b + 0.25, (), (d,), v) for b, d, v in hits]
     q, windows = quantize(evs, GRIDS[level], n_beats, bpb, grid)
     line = voice_line([a for a, _ in q], False, Fraction(0), windows, drum=True)
@@ -417,7 +372,7 @@ def build_drums(raw: list[tuple[float, str, float]], level: str, ctx) -> Part | 
 def build_level(analysis: dict, level: str) -> dict:
     grid = BeatGrid.from_dict(analysis["grid"])
     bpb = grid.beats_per_bar
-    swing = bool(analysis.get("swing")) and level != "master"
+    swing = bool(analysis.get("swing")) and level != "hard"
     end_beat = float(grid.to_beats([analysis["duration"]])[0])
     n_bars = max(1, ceil(end_beat / bpb))
     n_beats = n_bars * bpb
@@ -452,14 +407,11 @@ def build_level(analysis: dict, level: str) -> dict:
     for c in analysis["chords"]:
         if c["start"] >= n_beats:
             continue
-        q = c["quality"] if level == "master" else harmony.SEVENTHS[c["quality"]] if level == "hard" else harmony.SIMPLE[c["quality"]]
+        q = c["quality"] if level == "hard" else harmony.SEVENTHS[c["quality"]] if level == "medium" else harmony.SIMPLE[c["quality"]]
         s = c["start"]
-        if level == "beginner":
-            slot = 2 if bpb % 2 == 0 else bpb
-            s = (s // slot) * slot
         name = harmony.chord_name(c["root"], q, flats)
         if symbols and (symbols[-1]["name"] == name or symbols[-1]["start"] == s):
-            if symbols[-1]["start"] == s and symbols[-1]["name"] != name and level != "beginner":
+            if symbols[-1]["start"] == s and symbols[-1]["name"] != name:
                 symbols[-1].update(name=name, root=c["root"], quality=q)
             symbols[-1]["end"] = min(c["end"], n_beats)
             continue

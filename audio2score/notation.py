@@ -17,7 +17,7 @@ from .rhythm import Window
 
 DRUM_POS = {"kick": ("F", 4, "normal"), "snare": ("C", 5, "normal"), "hat": ("G", 5, "x"),
             "crash": ("A", 5, "x")}
-LEVEL_TITLES = {"master": "Master", "hard": "Hard", "medium": "Medium", "easy": "Easy", "beginner": "Beginner"}
+LEVEL_TITLES = {"hard": "Hard", "medium": "Medium", "easy": "Easy"}
 
 
 def _pitch(midi: int, flats: bool) -> m21pitch.Pitch:

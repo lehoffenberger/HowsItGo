@@ -37,7 +37,7 @@ os.makedirs(LIB, exist_ok=True)
 app = FastAPI(title="HowsItGo?")
 jobs: "queue.Queue[tuple[str, dict]]" = queue.Queue()
 ID_RE = re.compile(r"^[0-9a-z]{12}$")
-LEVEL_RE = re.compile(r"^(master|hard|medium|easy|beginner)$")
+LEVEL_RE = re.compile(r"^(hard|medium|easy)$")
 
 # ---------------------------------------------------------------- phone mode / access key
 PHONE_MODE = False

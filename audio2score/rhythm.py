@@ -194,11 +194,9 @@ class GridSpec:
 
 
 GRIDS = {
-    "master": GridSpec((1, 2, 4, 8, 3, 6), True, Fraction(1, 4)),
-    "hard": GridSpec((1, 2, 4, 3), True, Fraction(1, 4)),
-    "medium": GridSpec((1, 2), False, Fraction(1, 2)),
-    "easy": GridSpec((1,), False, Fraction(1)),
-    "beginner": GridSpec((1,), False, Fraction(1)),
+    "hard": GridSpec((1, 2, 4, 3, 6), True, Fraction(1, 4)),     # 16ths, triplets, sextuplets
+    "medium": GridSpec((1, 2, 4, 3), False, Fraction(1, 4)),     # 16ths and 8th-note triplets
+    "easy": GridSpec((1, 2), False, Fraction(1, 2)),             # 8ths
 }
 
 

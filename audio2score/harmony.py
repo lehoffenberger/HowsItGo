@@ -37,6 +37,12 @@ def detect_key(chroma_sum: np.ndarray) -> tuple[int, str]:
     return best[1], best[2]
 
 
+def scale_pcs(tonic: int, mode: str) -> set[int]:
+    """Pitch classes a melody in this key normally uses (minor includes both 6ths and 7ths)."""
+    steps = (0, 2, 4, 5, 7, 9, 11) if mode == "major" else (0, 2, 3, 5, 7, 8, 9, 10, 11)
+    return {(tonic + s) % 12 for s in steps}
+
+
 def uses_flats(tonic: int, mode: str) -> bool:
     return tonic in (FLAT_KEYS_MAJOR if mode == "major" else FLAT_KEYS_MINOR)
 
