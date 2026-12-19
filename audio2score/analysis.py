@@ -177,7 +177,7 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
         key_profile = key_profile + w * tune / tune.sum()
     tonic, mode = harmony.detect_key(key_profile)
     # re-segment pitch-tracked lines now that tempo and key are known (note-level autotune)
-    spb = 60.0 / grid.bpm
+    spb = 60.0 / grid.bpm / float(grid.unit)   # seconds per quarter: note-length rules are tuned in quarters, so a 6/8 beat must not stretch them
     scale = harmony.scale_pcs(tonic, mode)
     if "melody" in curves:
         (t_, f_, _, e_), y_ = curves["melody"]
