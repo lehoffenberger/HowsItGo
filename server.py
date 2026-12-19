@@ -27,7 +27,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from audio2score import LEVELS, audio_io, pipeline
+from audio2score import LEVELS, audio_io, levels, pipeline
 from audio2score.rhythm import TIME_SIGS
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -302,6 +302,21 @@ def set_key(pid: str, body: dict = Body(...)):
         raise HTTPException(409, "this piece is not transcribed yet")
     with piece_lock(pid):
         score = pipeline.rekey(d, musicxml=False, **kw)
+    threading.Thread(target=_prebuild, args=(pid,), daemon=True).start()
+    return score
+
+
+@app.post("/api/pieces/{pid}/accompaniment")
+def set_accompaniment(pid: str, body: dict = Body(...)):
+    """How the piano part is written: {"style": "auto" | "played" | "block" | "arpeggio"}."""
+    d = piece_dir(pid)
+    style = body.get("style")
+    if style not in levels.ACCOMP_STYLES:
+        raise HTTPException(400, f"style must be one of {', '.join(levels.ACCOMP_STYLES)}")
+    if not os.path.exists(os.path.join(d, "analysis.json")):
+        raise HTTPException(409, "this piece is not transcribed yet")
+    with piece_lock(pid):
+        score = pipeline.rearrange(d, style, musicxml=False)
     threading.Thread(target=_prebuild, args=(pid,), daemon=True).start()
     return score
 

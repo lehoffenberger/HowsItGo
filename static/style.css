@@ -264,7 +264,7 @@ main { flex: 1; display: flex; min-height: 0; margin-top: 12px; }
 .key-row select { flex: 1; min-width: 0; padding: 7px 30px 7px 10px; border-radius: 10px; border: 1px solid var(--edge-strong); background: var(--deep); color: var(--ink); font-family: var(--mono); font-size: 13px; appearance: none;
   background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
   background-position: calc(100% - 16px) 52%, calc(100% - 11px) 52%; background-size: 5px 5px; background-repeat: no-repeat; }
-.key-panel.busy :is(button, select, label) { opacity: .5; pointer-events: none; }
+.key-panel.busy :is(button, select, label), .accomp-panel.busy button { opacity: .5; pointer-events: none; }
 .export-row { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
 .export-row .paper { flex: 0 0 120px; }
 .export-row .tune-in { padding: 8px 16px; }

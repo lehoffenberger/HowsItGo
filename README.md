@@ -81,6 +81,15 @@ chords). Even when on, a line's own recurring chromatic note is kept: a blues â™
 keeps coming back to. (Slips are scattered over many notes; a song's own chromatic note keeps returning.)
 Changing the key or the switch rebuilds the scores in a couple of seconds, without re-analysing.
 
+### Piano part: played, block chords or arpeggios
+
+A transcribed strummed guitar is mostly noise on paper, so the **Piano part** panel can write the
+accompaniment from the chord names instead: **Block** (chords struck on the bar or half bar, root in the
+left hand) or **Arpeggio** (broken chords in the left hand in 8th notes: root-3rd-5th-octave-5th-3rd in
+6/8, root-5th-octave-5th in 4/4; quarter notes on Easy in simple time). **Played** keeps the transcribed
+notes. **Auto** (the default) gives block chords on Easy, arpeggios on Medium and the notes as played on
+Hard; for a song that uses notes outside its key on purpose (see above) Medium keeps the notes as played.
+
 ### Live key & chords
 
 **Live key â†—** in the top bar (or `/listen`) listens through the microphone and shows the key after a few

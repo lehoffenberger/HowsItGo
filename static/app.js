@@ -614,7 +614,7 @@
     const q = fromStart ? 0 : nowQ();
     if (playing) transport.pause();
     S.level = l; localStorage.setItem("level", l);
-    renderLevels();
+    renderLevels(); renderAccomp();
     buildPlayback();
     renderParts();
     renderPoly();
@@ -735,7 +735,7 @@
     $("score").innerHTML = ""; $("partsList").innerHTML = ""; $("polyList").innerHTML = ""; $("info").innerHTML = "";
     $("empty").classList.remove("hidden");
     history.replaceState(null, "", location.pathname + location.search);
-    buildField(); renderTiming(); renderKey();
+    buildField(); renderTiming(); renderKey(); renderAccomp();
   }
   async function deletePiece(id, title) {
     if (!confirm(`Delete “${title}”?\n\nIts recording and sheet music are removed from this Mac. This can't be undone.`)) return false;
@@ -769,6 +769,7 @@
     renderInfo();
     renderTiming();
     renderKey();
+    renderAccomp();
     $("scoreWrap").scrollTop = 0;
     await setLevel(S.level, true);   // a new piece always starts at bar 1
     tick(true);
@@ -873,6 +874,50 @@
     $("keyLock").onchange = () => correctKey({ lock: $("keyLock").checked },
       $("keyLock").checked ? "Notes kept in the key" : "Notes written as heard");
     $("keyReset").onclick = () => correctKey({ reset: true }, "Back to the detected key");
+  }
+
+  // ------------------------------------------------------------------ piano part: as played / block chords / arpeggios
+  const ACC_WORDS = { played: "the notes as played", block: "block chords", arpeggio: "arpeggios" };
+  function renderAccomp() {
+    const sc = S.score, style = (sc && sc.accomp) || "auto";
+    document.querySelectorAll("#accSel button").forEach((b) => {
+      b.setAttribute("aria-checked", !!sc && b.dataset.acc === style);
+      b.disabled = !sc;
+    });
+    if (!sc || !sc.accomp_levels) { $("accHint").textContent = ""; return; }
+    const here = sc.accomp_levels[S.level];
+    const name = S.level[0].toUpperCase() + S.level.slice(1);
+    let why = "";
+    if (style === "auto") why = here === "played" && S.level === "medium"
+      ? " This song uses notes outside its key, so Auto keeps what was played."
+      : " Auto: block chords on Easy, arpeggios on Medium, as played on Hard.";
+    else if (style === "played" && S.level === "easy") why = " Easy always uses block chords.";
+    if (here !== "played") why += " Built from the chord names.";
+    $("accHint").textContent = `${name}: ${ACC_WORDS[here]}.${why}`;
+  }
+  async function setAccomp(style) {
+    if (!S.pieceId || !S.score || style === (S.score.accomp || "auto")) return;
+    const panel = document.querySelector(".accomp-panel");
+    panel.classList.add("busy");
+    transport.pause(); setPlaying(false);
+    try {
+      const r = await api(`/api/pieces/${S.pieceId}/accompaniment`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ style }),
+      });
+      S.score = await r.json();
+      S.xml = {};
+      await setLevel(S.level);
+      tick(true);
+      toast(style === "auto" ? "Piano part: automatic" : `Piano part: ${ACC_WORDS[style]}`);
+    } catch (e) {
+      if (e.message !== "locked") toast(`Couldn't change it: ${e.message}`, 5000);
+    } finally {
+      panel.classList.remove("busy");
+      renderAccomp();
+    }
+  }
+  function setupAccomp() {
+    document.querySelectorAll("#accSel button").forEach((b) => (b.onclick = () => setAccomp(b.dataset.acc)));
   }
 
   function setupTiming() {
@@ -1168,6 +1213,7 @@
     setupDialog();
     setupTiming();
     setupKey();
+    setupAccomp();
     renderLevels();
   }
 

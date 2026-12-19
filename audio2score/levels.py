@@ -391,8 +391,67 @@ def _generated_accompaniment(level: str, ctx) -> Part | None:
                 [Window(b, 1, 1, ctx["grid"].compound) for b in range(n_beats)])
 
 
+ACCOMP_STYLES = ("auto", "played", "block", "arpeggio")
+
+
+def accomp_style(analysis: dict, level: str) -> str:
+    """How the piano part is written at this level: "played" (the transcribed notes), "block" (generated
+    block chords) or "arpeggio" (generated broken chords). The reader's choice, or automatically: block
+    chords on Easy, arpeggios on Medium for songs that stay in their key (pop, folk, a strummed guitar,
+    where a transcription of the strum is mostly noise), and the notes as played on Hard.
+    Easy always uses generated chords unless arpeggios are asked for."""
+    style = analysis.get("accomp") or "auto"
+    if style == "auto":
+        if level == "easy":
+            return "block"
+        if level == "medium" and harmony.key_locked(analysis):
+            return "arpeggio"
+        return "played"
+    if style == "played" and level == "easy":
+        return "block"
+    return style
+
+
+# broken-chord figures, as chord tones counted up from the root (0 root, 1 third, 2 fifth, 3 octave,
+# 4 tenth); restarted at each chord change
+ARPEGGIO = {"compound": (0, 1, 2, 3, 2, 1), "simple": (0, 2, 3, 2)}
+
+
+def _arpeggio_accompaniment(level: str, ctx) -> Part | None:
+    """Broken chords in the left hand in 8th notes (quarters on Easy in simple meters), the way a
+    pianist covers a strummed guitar: root, 3rd, 5th, octave and back in 6/8, root-5th-octave-5th in 4/4."""
+    ct: ChordTrack = ctx["ct"]
+    grid: BeatGrid = ctx["grid"]
+    n_beats = ctx["n_beats"]
+    segs = [c for c in ct.segs if c["start"] < n_beats]
+    if not segs:
+        return None
+    compound = grid.compound
+    step = Fraction(1, 3) if compound else Fraction(1, 1) if level == "easy" else Fraction(1, 2)
+    figure = ARPEGGIO["compound" if compound else "simple"]
+    lh = []
+    for c in segs:
+        s, e = max(0, c["start"]), min(n_beats, c["end"])
+        if e <= s:
+            continue
+        q = harmony.SIMPLE[c["quality"]]
+        iv = harmony.QUALITIES[q][0]
+        root = bass_root(c["root"])
+        tones = [root + iv[0], root + iv[1], root + iv[2], root + 12, root + 12 + iv[1]]
+        t, i = Fraction(s), 0
+        while t < e:
+            lh.append(QEvent(t, min(t + step, Fraction(e)), (tones[figure[i % len(figure)]],), (), 0.62 if i % len(figure) else 0.72))
+            t += step
+            i += 1
+    return Part("chords", PART_NAMES["chords"], [Staff("lh", "bass", lh)],
+                [Window(b, 1, 3 if compound else 1 if level == "easy" else 2, compound) for b in range(n_beats)])
+
+
 def build_chords(raw: list[Ev], level: str, ctx) -> Part | None:
-    if level == "easy" or not raw:
+    style = ctx.get("accomp", "played")
+    if style == "arpeggio":
+        return _arpeggio_accompaniment(level, ctx)
+    if style == "block" or level == "easy" or not raw:
         return _generated_accompaniment(level, ctx)
     n_beats, bpb, grid = ctx["n_beats"], ctx["bpb"], ctx["grid"]
     notes = raw
@@ -441,7 +500,7 @@ def build_level(analysis: dict, level: str) -> dict:
     n_bars = max(1, ceil(end_beat / bpb))
     n_beats = n_bars * bpb
     ct = ChordTrack(analysis["chords"], n_beats)
-    ctx = {"grid": grid, "bpb": bpb, "n_beats": n_beats, "ct": ct}
+    ctx = {"grid": grid, "bpb": bpb, "n_beats": n_beats, "ct": ct, "accomp": accomp_style(analysis, level)}
 
     def beats(ts):
         b = grid.to_beats(ts) if len(ts) else np.zeros(0)

@@ -9,7 +9,7 @@ from . import LEVELS, analysis as analysis_mod, harmony, levels, notation, rhyth
 
 # Bump when score.json gains fields or the levels are built differently: older pieces are then
 # rebuilt from their analysis the next time they are opened (see refresh).
-SCORE_FORMAT = 2
+SCORE_FORMAT = 3
 
 
 def _score_head(analysis: dict) -> dict:
@@ -22,6 +22,8 @@ def _score_head(analysis: dict) -> dict:
             "key": analysis["key"], "key_auto": analysis.get("key_auto") or analysis["key"],
             "key_locked": harmony.key_locked(analysis), "key_lock_auto": analysis.get("key_lock_auto"),
             "key_lock_set": analysis.get("key_lock") is not None,
+            "accomp": analysis.get("accomp") or "auto",
+            "accomp_levels": {lv: levels.accomp_style(analysis, lv) for lv in LEVELS},
             "engines": analysis["engines"], "levels": {}}
 
 
@@ -71,6 +73,18 @@ def run(audio_path: str, out_dir: str, engine: str = "auto", title: str | None =
 def rekey(out_dir: str, musicxml: bool = True, **kw) -> dict:
     """Apply a reader's key correction (see analysis.set_key) to a finished piece and rebuild its scores."""
     return _rewrite(out_dir, lambda a: analysis_mod.set_key(a, **kw), musicxml)
+
+
+def rearrange(out_dir: str, accomp: str, musicxml: bool = True) -> dict:
+    """The reader's choice of piano part: one of levels.ACCOMP_STYLES."""
+    def change(a):
+        a = dict(a)
+        if accomp == "auto":
+            a.pop("accomp", None)
+        else:
+            a["accomp"] = accomp
+        return a
+    return _rewrite(out_dir, change, musicxml)
 
 
 def refresh(out_dir: str) -> dict:

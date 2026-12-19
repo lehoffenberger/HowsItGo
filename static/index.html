@@ -124,6 +124,16 @@
         <div class="loop-row"><label class="switch"><input type="checkbox" id="keyLock"><span class="sw"></span>Keep notes in key</label></div>
         <p class="hint" id="keyHint"></p>
       </section>
+      <section class="panel accomp-panel">
+        <h3>Piano part</h3>
+        <div class="seg ts-seg" id="accSel" role="radiogroup" aria-label="How the piano part is written">
+          <button type="button" role="radio" data-acc="auto" title="Block chords on Easy, arpeggios on Medium, as played on Hard">Auto</button>
+          <button type="button" role="radio" data-acc="played" title="The notes heard in the recording">Played</button>
+          <button type="button" role="radio" data-acc="block" title="Chords struck together, from the chord names">Block</button>
+          <button type="button" role="radio" data-acc="arpeggio" title="Broken chords in the left hand, from the chord names">Arpeggio</button>
+        </div>
+        <p class="hint" id="accHint"></p>
+      </section>
       <section class="panel">
         <h3>Mixer</h3>
         <div class="room-row">
