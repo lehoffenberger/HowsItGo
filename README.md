@@ -16,7 +16,8 @@ and cross-rhythm groupings inside a part (dotted-8th "4 against 3", dotted-quart
 ```bash
 python3.11 -m venv .venv
 .venv/bin/pip install -r requirements.txt          # core: signal processing + notation + web app
-.venv/bin/pip install -r requirements-ml.txt       # optional ML models (better quality, ~1 GB)
+.venv/bin/pip install -r requirements-ml.txt       # optional ML models (better quality, ~1 GB;
+                                                   # the singing model, ~180 MB, downloads on first use)
 .venv/bin/python server.py                         # open http://127.0.0.1:8000
 ```
 
@@ -127,8 +128,14 @@ The MusicXML files open in MuseScore, Finale, Sibelius, Dorico, etc.
 
 1. **Source separation** – [Demucs](https://github.com/facebookresearch/demucs) splits the mix into drums /
    bass / vocals / other. Classic fallback: harmonic–percussive separation (median filtering of the STFT).
-2. **Melody** – pitch tracking on the vocal stem ([CREPE](https://github.com/maxrdz/torchcrepe), or pYIN),
-   then a note-level autotune turns the f0 curve into notes: a Viterbi decoder over semitones where
+2. **Melody** – sung notes from the vocal stem with [GAME](https://github.com/openvpi/GAME) (openvpi's
+   Generative Adaptive MIDI Extractor, an ONNX model trained to turn singing into notes, run on the CPU),
+   then put in tune phrase by phrase: each phrase is shifted by the amount (up to 0.8 semitone) that puts
+   its notes on the key's scale, so a singer drifting flat or sharp doesn't round to the wrong notes.
+   GAME tells quick runs from scoops and splits repeated syllables far better than hand-written rules
+   (see Accuracy). The model is downloaded on first use to `~/.cache/howsitgo` (`$HOWSITGO_MODELS`
+   to change it); without it, or if it fails, the earlier method is used: pitch tracking on the vocal
+   stem ([CREPE](https://github.com/maxrdz/torchcrepe), or pYIN), then a note-level autotune turns the f0 curve into notes: a Viterbi decoder over semitones where
    changing note costs about a fifth of a beat of being a semitone off, so vibrato, scoops, slides and
    drift are absorbed into the held note, and notes sung between two semitones lean towards the key.
    Repeated syllables on one pitch are split at consonant gaps and onsets with an energy dip.
@@ -197,6 +204,19 @@ come out right for all of them, and for the real 6/8 and 4/4 recordings tried so
 Synthetic audio is much easier than real recordings. Expect good results on solo instruments and clear
 mixes, and a Hard score that needs some hand-correction on dense full-band mixes.
 
+On a real song, *Lost in the Ocean* (bars 5–17, scored against a published piano cover's melody, which
+irons out some of the singer's anticipations, so 1.00 isn't reachable), the written Hard melody:
+
+| Note finder | notes (of 63) | pitch sequence | onset F1 (±1 8th) | note F1 (onset + pitch) |
+|---|---|---|---|---|
+| CREPE + rule-based segmenter | 49 | 0.59 | 0.75 | 0.46 |
+| [SOME](https://github.com/openvpi/SOME) + key retuning | 79 | 0.59 | 0.80 | 0.59 |
+| [ROSVOT](https://github.com/RickyL-2000/ROSVOT) | 71 | 0.57 | 0.82 | 0.54 |
+| **GAME (medium) + key retuning** (used) | 62 | 0.73 | 0.88 | 0.61 |
+
+On the a cappella *Twinkle Twinkle* the written tune matches the textbook melody 0.72 (Hard) to 0.73
+(Easy), up from 0.68–0.69. GAME's sampling is slightly random, so a re-run can differ by a note or two.
+
 `tests/vocal_check.py` synthesizes a sung line with vibrato, scoops, slides, drift and consonants and scores
 the note segmenter on it (F1 1.00, 27 of 27 notes; the previous hysteresis segmenter found 66 notes).
 
@@ -209,8 +229,9 @@ the note segmenter on it (F1 1.00, 27 of 27 notes; the previous hysteresis segme
   followed by the beat grid but written as one tempo.
 - Quintuplets and other non-triplet tuplets are not notated.
 - Loosely sung a cappella is hard: on the public-domain *Twinkle Twinkle* recording the notes match the
-  tune about two-thirds of the way (scored against the textbook melody, which the singer doesn't always
-  hit: some notes sit a quarter- to half-tone off, and repeated notes sung without a consonant between
-  them, like "how I", merge into one).
+  tune about three-quarters of the way (scored against the textbook melody, which the singer doesn't
+  always hit, and repeated notes sung without a consonant between them, like "how I", can merge).
+- Singers often come in a little ahead of the beat; the score writes that as heard (early), where a
+  hand-made arrangement would usually straighten it onto the beat.
 - No in-app editing of the transcription yet; the player cannot yet play the original recording in sync.
-- Transcription runs on the Mac (Demucs, CREPE and Basic Pitch are too heavy for a phone).
+- Transcription runs on the Mac (Demucs, GAME and Basic Pitch are too heavy for a phone).

@@ -3,3 +3,4 @@ demucs>=4.1
 basic-pitch>=0.4
 torchcrepe
 setuptools<81   # basic-pitch's resampy dependency still imports pkg_resources
+onnxruntime>=1.17   # GAME singing transcription (model downloaded on first use)

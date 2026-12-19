@@ -12,7 +12,7 @@ from typing import Callable
 import numpy as np
 import soundfile as sf
 
-from . import audio_io, drums, harmony, pitch, polyphonic, rhythm
+from . import audio_io, drums, harmony, pitch, polyphonic, rhythm, singing
 from .pitch import Note
 
 Progress = Callable[[str, float, str], None]
@@ -99,7 +99,17 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
     f0_eng = "auto" if use_ml else "pyin"
     curves: dict[str, tuple] = {}   # f0 curves, re-segmented once tempo and key are known
     vocal_present = separated and level["vocals"] > 0.12
-    if vocal_present:
+    sung = None   # notes from the singing model, pitches as floats: put in tune once the key is known
+    if vocal_present and use_ml and singing.available():
+        progress("melody", 0.5, "sung notes (GAME singing transcription)")
+        try:
+            sung = singing.transcribe(stems["vocals"], sr, log) or None
+        except Exception as e:  # no network for the first download, a broken model file...
+            log(f"singing transcription failed ({e}); using pitch tracking")
+        if sung:
+            melody = [Note(a, b, int(round(m)), v) for a, b, m, v in sung]
+            engines["melody"] = "GAME singing transcription on vocals"
+    if vocal_present and not melody:
         curves["melody"] = (pitch.track_f0(stems["vocals"], sr, 75.0, 1100.0, f0_eng), stems["vocals"])
         melody = pitch.segment_notes(*curves["melody"][0][:2], curves["melody"][0][3], stems["vocals"], sr)
         engines["melody"] = ("crepe" if use_ml and pitch.crepe_available() else "pyin") + " on vocals"
@@ -167,7 +177,7 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
     # already in the chroma, and counting it twice tips e.g. Ab major over to Ab minor.
     tune = np.zeros(12)
     for line, w_line in ((melody, 1.0), (bass, 0.5)):
-        if line is melody and "melody" not in curves or line is bass and "bass" not in curves:
+        if line is melody and "melody" not in curves and not sung or line is bass and "bass" not in curves:
             continue
         for n in line:
             tune[n.midi % 12] += (n.offset - n.onset) * w_line
@@ -179,7 +189,9 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
     # re-segment pitch-tracked lines now that tempo and key are known (note-level autotune)
     spb = 60.0 / grid.bpm / float(grid.unit)   # seconds per quarter: note-length rules are tuned in quarters, so a 6/8 beat must not stretch them
     scale = harmony.scale_pcs(tonic, mode)
-    if "melody" in curves:
+    if sung:
+        melody = polyphonic.drop_outliers([Note(*n) for n in singing.retune(sung, scale)]) or melody
+    elif "melody" in curves:
         (t_, f_, _, e_), y_ = curves["melody"]
         melody = polyphonic.drop_outliers(pitch.segment_notes(t_, f_, e_, y_, sr, spb=spb, scale=scale)) or melody
     if "bass" in curves:
