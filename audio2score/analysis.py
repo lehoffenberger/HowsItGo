@@ -186,7 +186,9 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
         (t_, f_, _, e_), y_ = curves["bass"]
         bass = [b for b in pitch.segment_notes(t_, f_, e_, y_, sr, spb=spb, scale=scale, min_dur=0.08) if b.midi <= 67]
     log(f"notes: melody {len(melody)}, bass {len(bass)}, accompaniment {len(acc)} at {grid.bpm:.0f} bpm")
-    chords = chords_on_grid(grid, hf, [b.onset for b in bass], [b.midi for b in bass])
+    lock_auto = harmony.auto_key_lock(tonic, mode, engines, [n.to_list() for n in acc])
+    chords = chords_on_grid(grid, hf, [b.onset for b in bass], [b.midi for b in bass],
+                            scale if lock_auto else None)
     swing = swing_on_grid(grid, [n.onset for n in melody], [h["t"] for h in hits if h["drum"] == "hat"])
 
     analysis = {
@@ -197,6 +199,8 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
         "grid": grid.to_dict(),
         "grid_auto": grid.to_dict(),
         "key": {"tonic": tonic, "mode": mode},
+        "key_auto": {"tonic": tonic, "mode": mode},
+        "key_lock_auto": lock_auto,
         "swing": swing,
         "chords": chords,
         "parts": {
@@ -212,7 +216,8 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
     return analysis
 
 
-def chords_on_grid(grid: rhythm.BeatGrid, hf: dict, bass_on: list[float], bass_midi: list[int]) -> list[dict]:
+def chords_on_grid(grid: rhythm.BeatGrid, hf: dict, bass_on: list[float], bass_midi: list[int],
+                   scale: set[int] | None = None) -> list[dict]:
     chroma, energy = harmony.pool_frames(hf, grid.times)
     bass_pc = None
     if bass_on:
@@ -221,7 +226,30 @@ def chords_on_grid(grid: rhythm.BeatGrid, hf: dict, bass_on: list[float], bass_m
             k = int(np.floor(b + 0.25))
             if 0 <= k < len(bass_pc):
                 bass_pc[k] = m % 12
-    return harmony.recognize_chords(chroma, energy, grid.beats_per_bar, bass_pc, float(grid.unit))
+    return harmony.recognize_chords(chroma, energy, grid.beats_per_bar, bass_pc, float(grid.unit), scale)
+
+
+def set_key(analysis: dict, tonic: int | None = None, mode: str | None = None, lock: bool | None = None,
+            lock_auto: bool = False, reset: bool = False) -> dict:
+    """The reader's key correction: another key and/or notes locked to it (lock_auto: let it decide
+    again). Chords are re-read from the stored harmony curve, with only the key's chords if locked."""
+    a = dict(analysis)
+    a.setdefault("key_auto", dict(analysis["key"]))
+    if reset:
+        a["key"] = dict(a["key_auto"])
+        a.pop("key_lock", None)
+    else:
+        if tonic is not None:
+            a["key"] = {"tonic": int(tonic) % 12, "mode": mode or a["key"]["mode"]}
+        elif mode is not None:
+            a["key"] = dict(a["key"], mode=mode)
+        if lock_auto:
+            a.pop("key_lock", None)
+        elif lock is not None:
+            a["key_lock"] = bool(lock)
+    k = a["key"]
+    a["key_lock_auto"] = harmony.auto_key_lock(k["tonic"], k["mode"], a["engines"], a["parts"]["chords"])
+    return apply_grid(a, rhythm.BeatGrid.from_dict(a["grid"]))
 
 
 def swing_on_grid(grid: rhythm.BeatGrid, melody_on: list[float], hat_on: list[float]) -> bool:
@@ -246,7 +274,8 @@ def apply_grid(analysis: dict, new: rhythm.BeatGrid) -> dict:
     a["grid"] = new.to_dict()
     P = analysis["parts"]
     if analysis.get("harmony_frames"):
-        a["chords"] = chords_on_grid(new, analysis["harmony_frames"], [n[0] for n in P["bass"]], [n[2] for n in P["bass"]])
+        a["chords"] = chords_on_grid(new, analysis["harmony_frames"], [n[0] for n in P["bass"]], [n[2] for n in P["bass"]],
+                                     harmony.lock_scale(analysis))
     else:   # older analyses: move the chord changes to the nearest new beat
         t = grid.to_time([c["start"] for c in analysis["chords"]] + [analysis["chords"][-1]["end"]]) if analysis["chords"] else []
         b = np.round(new.to_beats(t)).astype(int) if len(t) else []

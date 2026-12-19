@@ -683,10 +683,11 @@
   }
   function renderInfo() {
     const sc = S.score;
-    const keyText = `${(TonalField.usesFlats(sc.key) ? NOTE_NAMES_FLAT : TonalField.NOTE_NAMES_SHARP)[sc.key.tonic]} ${sc.key.mode}`;
+    const keyText = keyName(sc.key);
     const rows = [
       ["Tempo", tempoText(sc.bpm)], ["Meter", timeSig() + (sc.grid_edited && sc.time_sig_auto ? ` (detected ${sc.time_sig_auto})` : "")],
-      ["Key", keyText], ["Length", `${Math.floor(sc.duration / 60)}:${String(Math.round(sc.duration % 60)).padStart(2, "0")}`],
+      ["Key", keyText + (sc.key_auto && !sameKey(sc.key, sc.key_auto) ? ` (detected ${keyName(sc.key_auto)})` : "")
+              + (sc.key_locked ? " · notes kept in key" : "")], ["Length", `${Math.floor(sc.duration / 60)}:${String(Math.round(sc.duration % 60)).padStart(2, "0")}`],
       ["Bars", lv() ? lv().n_bars : "–"], ["Swing", Object.values(sc.levels).some((l) => l.swing) ? "yes" : "no"],
     ];
     for (const [k, v] of Object.entries(sc.engines || {})) rows.push([k[0].toUpperCase() + k.slice(1), v]);
@@ -734,7 +735,7 @@
     $("score").innerHTML = ""; $("partsList").innerHTML = ""; $("polyList").innerHTML = ""; $("info").innerHTML = "";
     $("empty").classList.remove("hidden");
     history.replaceState(null, "", location.pathname + location.search);
-    buildField(); renderTiming();
+    buildField(); renderTiming(); renderKey();
   }
   async function deletePiece(id, title) {
     if (!confirm(`Delete “${title}”?\n\nIts recording and sheet music are removed from this Mac. This can't be undone.`)) return false;
@@ -767,6 +768,7 @@
     setSpeed(Math.round(S.speed * 100));
     renderInfo();
     renderTiming();
+    renderKey();
     $("scoreWrap").scrollTop = 0;
     await setLevel(S.level, true);   // a new piece always starts at bar 1
     tick(true);
@@ -809,6 +811,70 @@
       panel.classList.remove("busy");
     }
   }
+  // ------------------------------------------------------------------ key correction / keep notes in key
+  const keyName = (k) => `${(TonalField.usesFlats(k) ? NOTE_NAMES_FLAT : TonalField.NOTE_NAMES_SHARP)[k.tonic]} ${k.mode}`;
+  const sameKey = (a, b) => !!a && !!b && a.tonic === b.tonic && a.mode === b.mode;
+  function renderKey() {
+    const sc = S.score, sel = $("keySel");
+    if (!sel.options.length) {
+      for (const mode of ["major", "minor"]) {
+        const g = document.createElement("optgroup");
+        g.label = mode === "major" ? "Major" : "Minor";
+        // around the circle of fifths, the way keys are usually listed
+        for (let i = 0; i < 12; i++) {
+          const tonic = (i * 7) % 12, o = document.createElement("option");
+          o.value = `${tonic} ${mode}`;
+          g.appendChild(o);
+        }
+        sel.appendChild(g);
+      }
+    }
+    for (const o of sel.options) {
+      const [t, m] = o.value.split(" "), k = { tonic: +t, mode: m };
+      o.textContent = keyName(k) + (sc && sameKey(k, sc.key_auto) ? "  · detected" : "");
+    }
+    sel.disabled = $("keyLock").disabled = !sc;
+    if (!sc) { $("keyHint").textContent = ""; $("keyReset").disabled = true; return; }
+    sel.value = `${sc.key.tonic} ${sc.key.mode}`;
+    $("keyLock").checked = !!sc.key_locked;
+    $("keyReset").disabled = sameKey(sc.key, sc.key_auto) && !sc.key_lock_set;
+    const auto = sc.key_lock_set ? "" : " (automatic)";
+    $("keyHint").textContent = sc.key_locked
+      ? `On${auto}: stray notes move to the nearest note of ${keyName(sc.key)}, and chord names stay in the key. A note the song keeps coming back to is kept.`
+      : `Off${auto}: notes outside ${keyName(sc.key)} are written as heard${sc.key_lock_set ? "" : ", because the accompaniment uses them on purpose"}.`;
+  }
+  async function correctKey(body, msg) {
+    if (!S.pieceId) return;
+    const panel = document.querySelector(".key-panel");
+    panel.classList.add("busy");
+    transport.pause(); setPlaying(false);   // same notes in time: stay where the reader was
+    try {
+      const r = await api(`/api/pieces/${S.pieceId}/key`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      S.score = await r.json();
+      S.xml = {};
+      renderInfo(); renderKey();
+      await setLevel(S.level);
+      tick(true);
+      toast(msg);
+    } catch (e) {
+      if (e.message !== "locked") toast(`Couldn't change it: ${e.message}`, 5000);
+      renderKey();
+    } finally {
+      panel.classList.remove("busy");
+    }
+  }
+  function setupKey() {
+    $("keySel").onchange = () => {
+      const [t, m] = $("keySel").value.split(" ");
+      correctKey({ tonic: +t, mode: m }, `Now in ${keyName({ tonic: +t, mode: m })}`);
+    };
+    $("keyLock").onchange = () => correctKey({ lock: $("keyLock").checked },
+      $("keyLock").checked ? "Notes kept in the key" : "Notes written as heard");
+    $("keyReset").onclick = () => correctKey({ reset: true }, "Back to the detected key");
+  }
+
   function setupTiming() {
     document.querySelectorAll("#tsSel button").forEach((b) => (b.onclick = () => {
       if (b.dataset.ts !== timeSig()) correctGrid({ time_sig: b.dataset.ts }, `Now in ${b.dataset.ts}`);
@@ -1101,6 +1167,7 @@
     window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(render, 250); });
     setupDialog();
     setupTiming();
+    setupKey();
     renderLevels();
   }
 

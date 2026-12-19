@@ -4,17 +4,25 @@ from __future__ import annotations
 import json
 import os
 
-from . import LEVELS, analysis as analysis_mod, levels, notation, rhythm
+from . import LEVELS, analysis as analysis_mod, harmony, levels, notation, rhythm
+
+
+# Bump when score.json gains fields or the levels are built differently: older pieces are then
+# rebuilt from their analysis the next time they are opened (see refresh).
+SCORE_FORMAT = 2
 
 
 def _score_head(analysis: dict) -> dict:
     g = analysis["grid"]
-    return {"title": analysis["title"], "duration": analysis["duration"], "bpm": g["bpm"],
+    return {"format": SCORE_FORMAT, "title": analysis["title"], "duration": analysis["duration"], "bpm": g["bpm"],
             "beats_per_bar": g["beats_per_bar"], "time_sig": g.get("time_sig", f'{g["beats_per_bar"]}/4'),
             "beat_unit": 1.5 if g.get("compound") else 1.0,
             "time_sig_auto": (analysis.get("grid_auto") or g).get("time_sig", f'{g["beats_per_bar"]}/4'),
             "grid_edited": bool(analysis.get("grid_auto")) and analysis.get("grid_auto") != g,
-            "key": analysis["key"], "engines": analysis["engines"], "levels": {}}
+            "key": analysis["key"], "key_auto": analysis.get("key_auto") or analysis["key"],
+            "key_locked": harmony.key_locked(analysis), "key_lock_auto": analysis.get("key_lock_auto"),
+            "key_lock_set": analysis.get("key_lock") is not None,
+            "engines": analysis["engines"], "levels": {}}
 
 
 def build_score(analysis: dict, out_dir: str) -> dict:
@@ -60,20 +68,20 @@ def run(audio_path: str, out_dir: str, engine: str = "auto", title: str | None =
     return build_outputs(a, out_dir, progress)
 
 
-def regrid(out_dir: str, time_sig: str | None = None, shift: int = 0, reset: bool = False,
-           musicxml: bool = True) -> dict:
-    """Apply a reader's meter / bar-line correction to a finished piece and rebuild its scores.
-    musicxml=False writes only score.json and removes the (now stale) MusicXML files, for the
-    server to rebuild them on demand."""
+def rekey(out_dir: str, musicxml: bool = True, **kw) -> dict:
+    """Apply a reader's key correction (see analysis.set_key) to a finished piece and rebuild its scores."""
+    return _rewrite(out_dir, lambda a: analysis_mod.set_key(a, **kw), musicxml)
+
+
+def refresh(out_dir: str) -> dict:
+    """Rebuild a piece made by an older version from its analysis (score.json now, MusicXML on demand)."""
+    return _rewrite(out_dir, lambda a: a, musicxml=False)
+
+
+def _rewrite(out_dir: str, change, musicxml: bool) -> dict:
     path = os.path.join(out_dir, "analysis.json")
     with open(path) as f:
-        a = json.load(f)
-    a.setdefault("grid_auto", a["grid"])
-    if reset:
-        a = analysis_mod.apply_grid(a, rhythm.BeatGrid.from_dict(a["grid_auto"]))
-        a["grid"] = a["grid_auto"]
-    else:
-        a = analysis_mod.regrid(a, time_sig, shift)
+        a = change(json.load(f))
     with open(path, "w") as f:
         json.dump(a, f)
     if musicxml:
@@ -83,3 +91,18 @@ def regrid(out_dir: str, time_sig: str | None = None, shift: int = 0, reset: boo
         if os.path.exists(p):
             os.remove(p)
     return build_score(a, out_dir)
+
+
+def regrid(out_dir: str, time_sig: str | None = None, shift: int = 0, reset: bool = False,
+           musicxml: bool = True) -> dict:
+    """Apply a reader's meter / bar-line correction to a finished piece and rebuild its scores.
+    musicxml=False writes only score.json and removes the (now stale) MusicXML files, for the
+    server to rebuild them on demand."""
+    def change(a):
+        a.setdefault("grid_auto", a["grid"])
+        if reset:
+            a = analysis_mod.apply_grid(a, rhythm.BeatGrid.from_dict(a["grid_auto"]))
+            a["grid"] = a["grid_auto"]
+            return a
+        return analysis_mod.regrid(a, time_sig, shift)
+    return _rewrite(out_dir, change, musicxml)

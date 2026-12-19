@@ -68,6 +68,19 @@ off, the **Time & bars** panel fixes it in a couple of seconds without re-analys
 signature, or nudge every bar line an 8th note earlier or later (**Reset** goes back to what was detected).
 Chords are re-read on the new beats. The same from the command line: `cli.py rebar out/song --meter 6/8`.
 
+### Key and "Keep notes in key"
+
+The **Key** panel shows the detected key; pick another one if it's wrong. **Keep notes in key** pulls stray
+notes into the key: a tune or bass note that lands outside it is moved to the neighbouring scale note it
+most likely meant (preferring a note of the chord playing at the time), stray accompaniment notes are
+dropped, and chord names are chosen from the key's own chords. It is on by default, because voice memos and
+pop songs are nearly always diatonic and an out-of-key note in them is usually a pitch-tracking slip or a
+singer between two notes. It turns itself off when a reliable accompaniment transcription uses notes
+outside the key on purpose (more than 12% of its sound: ragtime, jazz, band arrangements with passing
+chords). Even when on, a line's own recurring chromatic note is kept: a blues ♭3, or a raised 4th the tune
+keeps coming back to. (Slips are scattered over many notes; a song's own chromatic note keeps returning.)
+Changing the key or the switch rebuilds the scores in a couple of seconds, without re-analysing.
+
 ### Live key & chords
 
 **Live key ↗** in the top bar (or `/listen`) listens through the microphone and shows the key after a few

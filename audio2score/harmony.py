@@ -43,6 +43,59 @@ def scale_pcs(tonic: int, mode: str) -> set[int]:
     return {(tonic + s) % 12 for s in steps}
 
 
+# A transcribed accompaniment with more than this share of its sound outside the key is taken to be
+# genuinely chromatic (ragtime, jazz, a band arrangement with passing chords), so it isn't locked.
+CHROMATIC_SHARE = 0.12
+
+
+def auto_key_lock(tonic: int, mode: str, engines: dict, acc: list) -> bool:
+    """Should stray notes be pulled into the key? Yes, unless a reliable accompaniment transcription
+    says the music itself is chromatic. Voice memos and pop songs are nearly always diatonic, and an
+    out-of-key note in them is far more often a pitch-tracking slip (or a singer between two notes)."""
+    if engines.get("accompaniment") != "basic-pitch" or not acc:
+        return True   # the signal-processing fallback makes too many semitone slips to judge by
+    scale = scale_pcs(tonic, mode)
+    total = sum(n[1] - n[0] for n in acc)
+    off = sum(n[1] - n[0] for n in acc if n[2] % 12 not in scale)
+    return off <= CHROMATIC_SHARE * total
+
+
+def key_locked(analysis: dict) -> bool:
+    lock = analysis.get("key_lock")
+    if lock is None:
+        lock = analysis.get("key_lock_auto")
+    if lock is None:   # analyses made before key locking existed
+        k = analysis["key"]
+        lock = auto_key_lock(k["tonic"], k["mode"], analysis["engines"], analysis["parts"]["chords"])
+    return bool(lock)
+
+
+def lock_scale(analysis: dict) -> set[int] | None:
+    k = analysis["key"]
+    return scale_pcs(k["tonic"], k["mode"]) if key_locked(analysis) else None
+
+
+def lock_pitch(midi: int, scale: set[int], context: float | None = None, chord_tone=None) -> int:
+    """The scale tone a stray (out-of-key) note most likely meant: a neighbour a semitone away (two if
+    need be) that belongs to the current chord, else the one nearer the surrounding notes, else below."""
+    if midi % 12 in scale:
+        return midi
+    for d in (1, 2):
+        cands = [m for m in (midi - d, midi + d) if m % 12 in scale]
+        if not cands:
+            continue
+        if len(cands) == 1:
+            return cands[0]
+        if chord_tone is not None:
+            tones = [m for m in cands if chord_tone(m)]
+            if len(tones) == 1:
+                return tones[0]
+        if context is not None and abs(cands[0] - context) != abs(cands[1] - context):
+            return min(cands, key=lambda m: abs(m - context))
+        return cands[0]
+    return midi
+
+
 def uses_flats(tonic: int, mode: str) -> bool:
     return tonic in (FLAT_KEYS_MAJOR if mode == "major" else FLAT_KEYS_MINOR)
 
@@ -99,9 +152,11 @@ def pool_frames(hf: dict, beat_times: np.ndarray) -> tuple[np.ndarray, np.ndarra
 
 
 def recognize_chords(chroma: np.ndarray, energy: np.ndarray, beats_per_bar: int,
-                     bass_pc: np.ndarray | None = None, beat_len: float = 1.0) -> list[dict]:
+                     bass_pc: np.ndarray | None = None, beat_len: float = 1.0,
+                     scale: set[int] | None = None) -> list[dict]:
     """Viterbi decode of a chord HMM over beats. Returns segments {start, end, root, quality}.
-    beat_len: beat length in quarter notes (1.5 in compound meters): evidence counts per unit of time."""
+    beat_len: beat length in quarter notes (1.5 in compound meters): evidence counts per unit of time.
+    scale: if given, only chords built from these pitch classes (the key's own chords) are considered."""
     labels = [(r, q) for q in QUALITIES for r in range(12)]
     T = chroma.shape[1]
     if T == 0:
@@ -117,6 +172,8 @@ def recognize_chords(chroma: np.ndarray, energy: np.ndarray, beats_per_bar: int,
         em[i] = tpl @ C - pen
         if bass_pc is not None:
             em[i] += 0.06 * (bass_pc == r)
+        if scale is not None and any((r + k) % 12 not in scale for k in iv):
+            em[i] -= 2.0
     quiet = energy < 0.08 * np.percentile(energy, 95)
     em[-1] = np.where(quiet, 1.0, 0.3)       # "no chord"
     logp_em = 18.0 * beat_len ** 0.35 * em   # longer beats carry a bit more evidence (1.5 -> x1.15)

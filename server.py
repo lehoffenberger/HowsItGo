@@ -216,10 +216,17 @@ def get_status(pid: str):
 
 @app.get("/api/pieces/{pid}/score.json")
 def get_score(pid: str):
-    p = os.path.join(piece_dir(pid), "score.json")
+    d = piece_dir(pid)
+    p = os.path.join(d, "score.json")
     if not os.path.exists(p):
         raise HTTPException(404, "not ready")
-    return FileResponse(p, media_type="application/json")
+    with open(p) as f:
+        score = json.load(f)
+    if score.get("format") != pipeline.SCORE_FORMAT and os.path.exists(os.path.join(d, "analysis.json")):
+        with piece_lock(pid):   # made by an older version: rebuild it the new way
+            score = pipeline.refresh(d)
+        threading.Thread(target=_prebuild, args=(pid,), daemon=True).start()
+    return score
 
 
 # MusicXML is rebuilt on demand after a meter correction (one level at a time, ~1-3 s each)
@@ -264,14 +271,47 @@ def set_grid(pid: str, body: dict = Body(...)):
     with piece_lock(pid):
         score = pipeline.regrid(d, ts, shift, bool(body.get("reset")), musicxml=False)
 
-    def prebuild():
-        for lv in LEVELS:
-            try:
-                ensure_musicxml(pid, lv)
-            except Exception:  # a newer correction or a deletion got there first
-                traceback.print_exc()
-    threading.Thread(target=prebuild, daemon=True).start()
+    threading.Thread(target=_prebuild, args=(pid,), daemon=True).start()
     return score
+
+
+@app.post("/api/pieces/{pid}/key")
+def set_key(pid: str, body: dict = Body(...)):
+    """Key correction: {"tonic": 0-11, "mode": "major"|"minor"}, {"lock": true|false|"auto"}, {"reset": true}."""
+    d = piece_dir(pid)
+    kw: dict = {"reset": bool(body.get("reset"))}
+    if body.get("tonic") is not None:
+        try:
+            kw["tonic"] = int(body["tonic"])
+        except (TypeError, ValueError):
+            raise HTTPException(400, "tonic is a pitch class, 0 (C) to 11 (B)")
+        if not 0 <= kw["tonic"] < 12:
+            raise HTTPException(400, "tonic is a pitch class, 0 (C) to 11 (B)")
+    if body.get("mode") is not None:
+        if body["mode"] not in ("major", "minor"):
+            raise HTTPException(400, "mode must be major or minor")
+        kw["mode"] = body["mode"]
+    lock = body.get("lock")
+    if lock == "auto":
+        kw["lock_auto"] = True
+    elif lock is not None:
+        if not isinstance(lock, bool):
+            raise HTTPException(400, 'lock must be true, false or "auto"')
+        kw["lock"] = lock
+    if not os.path.exists(os.path.join(d, "analysis.json")):
+        raise HTTPException(409, "this piece is not transcribed yet")
+    with piece_lock(pid):
+        score = pipeline.rekey(d, musicxml=False, **kw)
+    threading.Thread(target=_prebuild, args=(pid,), daemon=True).start()
+    return score
+
+
+def _prebuild(pid: str) -> None:
+    for lv in LEVELS:
+        try:
+            ensure_musicxml(pid, lv)
+        except Exception:  # a newer correction or a deletion got there first
+            traceback.print_exc()
 
 
 @app.get("/api/pieces/{pid}/{level}.musicxml")

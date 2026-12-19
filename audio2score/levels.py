@@ -107,6 +107,48 @@ class ChordTrack:
         return (midi - root) % 12 in harmony.QUALITIES[q][0]
 
 
+def own_chromatics(line: list[Ev], scale: set[int], share: float = 0.04, focus: float = 0.6,
+                   min_count: int = 4) -> set[int]:
+    """Out-of-key pitch classes a line uses on purpose (a blues 3rd, a recurring raised 4th): one that
+    fills at least `share` of the line's sounding time and is at least `focus` of all its out-of-key
+    time. Slips scatter over many pitch classes; a song's own chromatic note keeps coming back."""
+    total = sum(e.e - e.s for e in line)
+    off: dict[int, float] = {}
+    count: dict[int, int] = {}
+    for e in line:
+        pc = e.pitches[0] % 12
+        if pc not in scale:
+            off[pc] = off.get(pc, 0.0) + e.e - e.s
+            count[pc] = count.get(pc, 0) + 1
+    all_off = sum(off.values())
+    return {pc for pc, t in off.items() if t >= share * total and t >= focus * all_off and count[pc] >= min_count}
+
+
+def lock_to_key(raw: dict[str, list[Ev]], scale: set[int], ct: ChordTrack) -> dict[str, list[Ev]]:
+    """Keep the notes in the key. Tune and bass notes that stray (other than a line's own recurring
+    chromatic note, see own_chromatics) are moved to the scale tone they most likely meant (see
+    harmony.lock_pitch); stray accompaniment notes are dropped, since in a chord they are nearly
+    always a neighbouring string's overtone or a smeared attack, not a wrong-but-real note."""
+    out = dict(raw)
+    kept = set(scale)
+    for pid in ("melody", "bass"):
+        line = raw.get(pid) or []
+        own = scale | own_chromatics(line, scale)
+        kept |= own
+        fixed = []
+        for i, ev in enumerate(line):
+            p = ev.pitches[0]
+            if p % 12 not in own:
+                near = [n.pitches[0] for n in line[max(0, i - 2):i + 3] if n is not ev]
+                ctx = float(np.mean(near)) if near else None
+                p = harmony.lock_pitch(p, scale, ctx, lambda m, b=ev.s: ct.is_chord_tone(m, b))
+                ev = Ev(ev.s, ev.e, (p,), ev.drums, ev.vel, ev.imp)
+            fixed.append(ev)
+        out[pid] = fixed
+    out["chords"] = [ev for ev in raw.get("chords") or [] if ev.pitches[0] % 12 in kept]
+    return out
+
+
 def importance(ev: Ev, bpb: int, ct: ChordTrack, compound: bool = False) -> float:
     dur = min(ev.e - ev.s, 2.0) / 2.0
     tone = 0.2 if ev.pitches and ct.is_chord_tone(ev.pitches[0], ev.s) else 0.0
@@ -416,6 +458,9 @@ def build_level(analysis: dict, level: str) -> dict:
                                for a, b, n in zip(on, off, notes)], key=lambda e: e.s)
         else:
             raw[pid] = []
+    scale = harmony.lock_scale(analysis)
+    if scale:
+        raw = lock_to_key(raw, scale, ct)
     dr = P.get("drums", [])
     raw["drums"] = [(float(b), h[1], float(h[2])) for b, h in zip(beats([h[0] for h in dr]), dr)] if dr else []
 
