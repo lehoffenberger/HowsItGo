@@ -1,4 +1,4 @@
-"""Stage 2: raw analysis -> three arrangements (hard, medium, easy).
+"""Stage 2: raw analysis -> four arrangements (master, hard, medium, easy).
 
 Every level starts from the same raw notes and differs in:
   * how short a note may be before it is folded into a neighbour (reduce_line keeps the rhythm and
@@ -15,7 +15,7 @@ from math import ceil
 
 import numpy as np
 
-from . import LEVELS, harmony, rhythm
+from . import LEVELS, harmony, lyrics, polyphonic, rhythm
 from .rhythm import BeatGrid, Window, grid_spec
 
 PART_NAMES = {"melody": "Melody", "chords": "Piano (chords)", "bass": "Bass", "drums": "Drums"}
@@ -39,9 +39,12 @@ class QEvent:
     pitches: tuple[int, ...] = ()
     drums: tuple[str, ...] = ()
     vel: float = 0.8
+    lyric: tuple[str, str] | None = None   # (syllable, MusicXML syllabic: single|begin|middle|end)
 
     def to_json(self) -> dict:
         d = {"t": round(float(self.start), 6), "d": round(float(self.end - self.start), 6), "v": round(self.vel, 2)}
+        if self.lyric:
+            d["l"] = self.lyric[0]
         if self.drums:
             d["k"] = list(self.drums)
         else:
@@ -313,7 +316,7 @@ def bass_root(root: int) -> int:
 # --------------------------------------------------------------------------------------
 
 # shortest note kept as its own note (quarter notes); shorter ones are folded into a neighbour
-MIN_LEN = {"hard": 0.12, "medium": 0.25, "easy": 0.5}
+MIN_LEN = {"master": 0.12, "hard": 0.25, "medium": 0.5, "easy": 0.5}
 
 
 def _min_len(level: str, grid: BeatGrid) -> float:
@@ -324,12 +327,12 @@ def _min_len(level: str, grid: BeatGrid) -> float:
 def _gap(level: str, part: str = "melody", grid: BeatGrid | None = None) -> Fraction:
     """Gaps shorter than this (beats) are absorbed into the previous note (fewer tiny rests)."""
     if grid is not None and grid.compound:   # 8ths are thirds of a beat
-        if part != "melody" and level == "hard":
+        if part != "melody" and level == "master":
             return Fraction(1, 3)
-        return {"hard": Fraction(1, 6), "medium": Fraction(1, 3), "easy": Fraction(2, 3)}[level]
-    if part != "melody" and level == "hard":
+        return {"master": Fraction(1, 6), "hard": Fraction(1, 3), "medium": Fraction(1, 3), "easy": Fraction(2, 3)}[level]
+    if part != "melody" and level == "master":
         return Fraction(1, 2)
-    return {"hard": Fraction(1, 4), "medium": Fraction(1, 2), "easy": Fraction(1)}[level]
+    return {"master": Fraction(1, 4), "hard": Fraction(1, 2), "medium": Fraction(1, 2), "easy": Fraction(1)}[level]
 
 
 def _fill(level: str, part: str, grid: BeatGrid, res: Fraction) -> Fraction:
@@ -409,7 +412,7 @@ def _treble_tune(mel: list[QEvent]) -> bool:
 
 def _generated_accompaniment(level: str, ctx) -> Part | None:
     """Triads (sevenths above Easy) voiced close to each other, root in the left hand; struck on every
-    bar (Easy) or half bar (Medium/Hard) that the chord lasts."""
+    bar (Easy) or half bar (the other levels) that the chord lasts."""
     ct: ChordTrack = ctx["ct"]
     bpb, n_beats = ctx["bpb"], ctx["n_beats"]
     segs = [c for c in ct.segs if c["start"] < n_beats]
@@ -444,14 +447,14 @@ ACCOMP_STYLES = ("auto", "played", "block", "arpeggio")
 def accomp_style(analysis: dict, level: str) -> str:
     """How the piano part is written at this level: "played" (the transcribed notes), "block" (generated
     block chords) or "arpeggio" (generated broken chords). The reader's choice, or automatically: block
-    chords on Easy, arpeggios on Medium for songs that stay in their key (pop, folk, a strummed guitar,
-    where a transcription of the strum is mostly noise), and the notes as played on Hard.
+    chords on Easy, arpeggios on Medium and Hard for songs that stay in their key (pop, folk, a strummed
+    guitar, where a transcription of the strum is mostly noise), and the notes as played on Master.
     Easy always uses generated chords unless arpeggios are asked for."""
     style = analysis.get("accomp") or "auto"
     if style == "auto":
         if level == "easy":
             return "block"
-        if level == "medium" and harmony.key_locked(analysis):
+        if level in ("medium", "hard") and harmony.key_locked(analysis):
             return "arpeggio"
         return "played"
     if style == "played" and level == "easy":
@@ -509,10 +512,10 @@ def build_chords(raw: list[Ev], level: str, ctx) -> Part | None:
         return _generated_accompaniment(level, ctx)
     n_beats, bpb, grid = ctx["n_beats"], ctx["bpb"], ctx["grid"]
     notes = raw
-    if level == "medium":
+    if level != "master":
         notes = [n for n in raw if (n.e - n.s) >= 0.15 or n.vel >= 0.5]
     q, windows, res = quantize(notes, grid_spec(level, grid.compound), n_beats, bpb, grid, cluster_s=0.06)
-    max_rh, max_lh = (5, 4) if level == "hard" else (3, 2)
+    max_rh, max_lh = (5, 4) if level == "master" else (3, 2)
     staves = []
     for sid, clef, sel, cap in (("rh", "treble", lambda p: p >= 60, max_rh), ("lh", "bass", lambda p: p < 60, max_lh)):
         hand = [QEvent(a.start, a.end, tuple(p for p in a.pitches if sel(p)), (), a.vel) for a, _ in q]
@@ -536,7 +539,7 @@ def build_drums(raw: list[tuple[float, str, float]], level: str, ctx) -> Part | 
         return None
     n_beats, bpb, grid = ctx["n_beats"], ctx["bpb"], ctx["grid"]
     hits = [(b, d, v) for b, d, v in raw]
-    if level in ("medium", "easy"):   # no ghost notes
+    if level != "master":             # no ghost notes
         hits = [(b, d, v) for b, d, v in hits if not (d == "snare" and v < 0.3)]
     if level == "easy":                # crashes only on downbeats, otherwise they're hats
         hits = [(b, "crash" if d == "crash" and abs(b % bpb) < 0.2 else ("hat" if d == "crash" else d), v)
@@ -553,13 +556,13 @@ DRUM_STYLES = ("auto", "played", "groove", "off")
 def drum_style(analysis: dict, level: str) -> str:
     """How the drum part is written at this level: "played" (the transcribed hits), "groove" (one clean
     pattern per 8-bar section, from the hits, or a plain beat for the meter when the song has no drums)
-    or "off". Automatically: the hits on Hard, the groove on Easy and Medium, none for a drumless song."""
+    or "off". Automatically: the hits on Master, the groove on the other levels, none for a drumless song."""
     style = analysis.get("drums_style") or "auto"
     if style != "auto":
         return style
     if not analysis["parts"].get("drums"):
         return "off"
-    return "played" if level == "hard" else "groove"
+    return "played" if level == "master" else "groove"
 
 
 def _plain_beat(bpb: int, compound: bool, steps: int) -> dict[str, set[int]]:
@@ -642,10 +645,27 @@ def _groove(raw: list[tuple[float, str, float]], level: str, ctx) -> Part | None
 # public API
 # --------------------------------------------------------------------------------------
 
+TRANSPOSE_RANGE = 6   # semitones either way: every key is within a tritone
+
+
+def transposed(analysis: dict) -> dict:
+    """The analysis as it is written: every pitch, chord and the key moved by the reader's transposition
+    (analysis["transpose"], semitones). The stored analysis keeps the recording's own pitches."""
+    n = int(analysis.get("transpose") or 0)
+    if not n:
+        return analysis
+    a = dict(analysis)
+    a["parts"] = {pid: notes if pid == "drums" else [[x[0], x[1], x[2] + n, *x[3:]] for x in notes]
+                  for pid, notes in analysis["parts"].items()}
+    a["chords"] = [{**c, "root": (c["root"] + n) % 12} for c in analysis["chords"]]
+    a["key"] = {**analysis["key"], "tonic": (analysis["key"]["tonic"] + n) % 12}
+    return a
+
+
 def build_level(analysis: dict, level: str) -> dict:
     grid = BeatGrid.from_dict(analysis["grid"])
     bpb = grid.beats_per_bar
-    swing = bool(analysis.get("swing")) and level != "hard" and not grid.compound
+    swing = bool(analysis.get("swing")) and level != "master" and not grid.compound
     end_beat = float(grid.to_beats([analysis["duration"]])[0])
     n_bars = max(1, ceil(end_beat / bpb))
     n_beats = n_bars * bpb
@@ -659,8 +679,13 @@ def build_level(analysis: dict, level: str) -> dict:
 
     P = analysis["parts"]
     raw: dict[str, list] = {}
+    lyr = analysis.get("lyrics") or {}
     for pid in ("melody", "chords", "bass"):
         notes = P.get(pid, [])
+        if pid == "melody" and lyr.get("heard"):
+            notes = lyrics.split_at_words(notes, lyr["heard"])
+        if pid == "chords":
+            notes = polyphonic.drop_high_blips(notes)
         if notes:
             on = beats([n[0] for n in notes])
             off = beats([n[1] for n in notes])
@@ -676,6 +701,10 @@ def build_level(analysis: dict, level: str) -> dict:
 
     melody = build_melody(raw["melody"], level, ctx)
     ctx["melody"] = melody.staves[0].events if melody else []
+    if melody and lyr.get("words"):
+        ws = lyr["words"]
+        lyrics.attach(melody.staves[0].events, list(zip(beats([w[0] for w in ws]), beats([w[1] for w in ws]),
+                                                         [w[2] for w in ws])), lyr.get("language") or "en")
     parts = [p for p in (melody, build_chords(raw["chords"], level, ctx),
                          build_bass(raw["bass"], level, ctx), build_drums(raw["drums"], level, ctx))
              if p is not None and any(st.events for st in p.staves)]
@@ -686,7 +715,7 @@ def build_level(analysis: dict, level: str) -> dict:
     for c in analysis["chords"]:
         if c["start"] >= n_beats:
             continue
-        q = c["quality"] if level == "hard" else harmony.SEVENTHS[c["quality"]] if level == "medium" else harmony.SIMPLE[c["quality"]]
+        q = c["quality"] if level == "master" else harmony.SIMPLE[c["quality"]] if level == "easy" else harmony.SEVENTHS[c["quality"]]
         s = c["start"]
         name = harmony.chord_name(c["root"], q, flats)
         if symbols and (symbols[-1]["name"] == name or symbols[-1]["start"] == s):

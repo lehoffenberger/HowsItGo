@@ -27,7 +27,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
-from audio2score import LEVELS, audio_io, levels, pipeline
+from audio2score import LEVELS, audio_io, levels, lyrics, pipeline
 from audio2score.rhythm import TIME_SIGS
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -38,7 +38,7 @@ os.makedirs(LIB, exist_ok=True)
 app = FastAPI(title="HowsItGo?")
 jobs: "queue.Queue[tuple[str, dict]]" = queue.Queue()
 ID_RE = re.compile(r"^[0-9a-z]{12}$")
-LEVEL_RE = re.compile(r"^(hard|medium|easy)$")
+LEVEL_RE = re.compile(r"^(master|hard|medium|easy)$")
 
 # ---------------------------------------------------------------- phone mode / access key
 PHONE_MODE = False
@@ -332,6 +332,60 @@ def set_drums(pid: str, body: dict = Body(...)):
         raise HTTPException(409, "this piece is not transcribed yet")
     with piece_lock(pid):
         score = pipeline.redrum(d, style, musicxml=False)
+    threading.Thread(target=_prebuild, args=(pid,), daemon=True).start()
+    return score
+
+
+@app.post("/api/pieces/{pid}/transpose")
+def set_transpose(pid: str, body: dict = Body(...)):
+    """Write the piece in another key: {"semitones": -6..6} (0 = as recorded)."""
+    d = piece_dir(pid)
+    n = body.get("semitones")
+    if not isinstance(n, int) or isinstance(n, bool) or abs(n) > levels.TRANSPOSE_RANGE:
+        raise HTTPException(400, f"semitones must be a whole number from -{levels.TRANSPOSE_RANGE} to {levels.TRANSPOSE_RANGE}")
+    if not os.path.exists(os.path.join(d, "analysis.json")):
+        raise HTTPException(409, "this piece is not transcribed yet")
+    with piece_lock(pid):
+        score = pipeline.transpose(d, n, musicxml=False)
+    threading.Thread(target=_prebuild, args=(pid,), daemon=True).start()
+    return score
+
+
+LYRIC_ACTIONS = ("find", "text", "heard", "remove")
+
+
+@app.get("/api/pieces/{pid}/lyrics")
+def get_lyrics(pid: str):
+    """The words under the melody as lines of text, for the reader to correct."""
+    d = piece_dir(pid)
+    p = os.path.join(d, "analysis.json")
+    if not os.path.exists(p):
+        raise HTTPException(409, "this piece is not transcribed yet")
+    with open(p) as f:
+        lyr = json.load(f).get("lyrics") or {}
+    return {"source": lyr.get("source"), "text": lyrics.as_text(lyr) if lyr else ""}
+
+
+@app.post("/api/pieces/{pid}/lyrics")
+def set_lyrics(pid: str, body: dict = Body(...)):
+    """{"action": "find"} listens for the words (a minute or two the first time); {"action": "text",
+    "text": "..."} uses the reader's lyrics on the heard timing; "heard" goes back to the heard words;
+    "remove" takes the lyrics away."""
+    d = piece_dir(pid)
+    action, text = body.get("action"), body.get("text")
+    if action not in LYRIC_ACTIONS:
+        raise HTTPException(400, f"action must be one of {', '.join(LYRIC_ACTIONS)}")
+    if action == "text" and (not isinstance(text, str) or len(text) > 20000):
+        raise HTTPException(400, "text must be the lyrics, at most 20000 characters")
+    if not os.path.exists(os.path.join(d, "analysis.json")):
+        raise HTTPException(409, "this piece is not transcribed yet")
+    if action != "remove" and not (lyrics.available() and pipeline.vocals_path(d)):
+        raise HTTPException(409, "lyrics need the separated vocal track and faster-whisper (requirements-ml.txt)")
+    with piece_lock(pid):
+        try:
+            score = pipeline.set_lyrics(d, action, text, musicxml=False)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
     threading.Thread(target=_prebuild, args=(pid,), daemon=True).start()
     return score
 

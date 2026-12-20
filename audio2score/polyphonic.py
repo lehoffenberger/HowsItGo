@@ -158,6 +158,30 @@ def drop_ghost_harmonics(notes: list[Note], ratio: float = 0.75) -> tuple[list[N
     return keep, ghosts
 
 
+def drop_high_blips(notes: list, max_dur: float = 0.3, above: int = 79) -> list:
+    """Accompaniment notes ([onset s, offset s, midi, vel]) that are short blips an octave or more above
+    everything else sounding and above the treble staff (from G5), when they are an overtone of a note
+    still ringing (or a 12th and more above the chord). A transcriber hears these in the bright attack or the harmonics of a held chord;
+    written out they sit on ledger lines far above the right hand. Drop_ghost_harmonics misses them:
+    they start in the middle of the note they come from."""
+    out = []
+    for n in notes:
+        a, b, p = n[0], n[1], n[2]
+        if b - a >= max_dur or p < above:
+            out.append(n)
+            continue
+        under = [m[2] for m in notes if m is not n and m[0] <= a + 0.03 and m[1] > a + 0.02 and m[2] < p]
+        over = [m for m in notes if m is not n and m[0] <= a + 0.03 and m[1] > a + 0.02 and m[2] >= p]
+        if not under or over:
+            out.append(n)
+            continue
+        gap = p - max(under)
+        if gap >= 19 or (gap >= 12 and any((p - m) in GHOST_INTERVALS for m in under)):
+            continue
+        out.append(n)
+    return out
+
+
 def skyline(notes: list[Note], top: bool = True, tol: float = 0.05, min_pitch: int | None = None,
             max_pitch: int | None = None) -> tuple[list[Note], list[Note]]:
     """Extract the top (or bottom) line: at each onset cluster keep the extreme pitch."""

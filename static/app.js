@@ -5,9 +5,15 @@
  */
 (() => {
   "use strict";
-  const LEVELS = ["easy", "medium", "hard"];
-  const LEVEL_LABEL = { easy: "Easy", medium: "Medium", hard: "Hard" };
-  const OLD_LEVEL = { beginner: "easy", master: "hard" };   // levels from earlier versions
+  const LEVELS = ["easy", "medium", "hard", "master"];
+  const LEVEL_LABEL = { easy: "Easy", medium: "Medium", hard: "Hard", master: "Master" };
+  // Levels from earlier versions: beginner became Easy; when Master was added, the old Hard became Master.
+  if (!localStorage.getItem("levels4")) {
+    const old = localStorage.getItem("level");
+    if (old === "hard") localStorage.setItem("level", "master");
+    else if (old === "beginner") localStorage.setItem("level", "easy");
+    localStorage.setItem("levels4", "1");
+  }
   const PART_COLORS = { melody: "var(--c-melody)", chords: "var(--c-chords)", bass: "var(--c-bass)", drums: "var(--c-drums)" };
   const NOTE_NAMES_FLAT = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
   const NOTE_NAMES_SHARP = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
@@ -16,7 +22,7 @@
   const $ = (id) => document.getElementById(id);
 
   const S = {
-    pieceId: null, score: null, level: OLD_LEVEL[localStorage.getItem("level")] || localStorage.getItem("level") || "medium",
+    pieceId: null, score: null, level: localStorage.getItem("level") || "medium", lyricsOn: localStorage.getItem("lyrics") !== "0",
     xml: {}, parts: {}, speed: 1, loop: { on: false, from: 1, to: 4 },
     tk: null, spans: [], measures: [], active: new Set(), nowMeasure: -1, anchorBar: null,
     toneParts: [], synths: {}, channels: {}, metro: null, metroLoop: null, renderToken: 0,
@@ -511,6 +517,7 @@
       }
     });
     if (visible < scoreParts.length) doc.querySelectorAll("part-list > part-group").forEach((g) => g.remove());
+    if (!S.lyricsOn) doc.querySelectorAll("lyric").forEach((l) => l.remove());
     return visible ? new XMLSerializer().serializeToString(doc) : null;
   }
   async function render() {
@@ -533,6 +540,7 @@
       breaks: "auto", footer: "none", header: "auto", pageMarginLeft: mobileQ.matches ? 20 : 60,
       pageMarginRight: mobileQ.matches ? 20 : 60, pageMarginTop: 40,
       spacingSystem: 14, justifyVertically: false, mnumInterval: 1,
+      ...lyricSpacing(),
     });
     S.tk.loadData(data);
     const n = S.tk.getPageCount();
@@ -598,6 +606,75 @@
   }
 
   // ------------------------------------------------------------------ side panel
+  // ------------------------------------------------------------------ lyrics
+  // with lyrics: smaller words and wider note spacing, so the syllables of quick notes don't run together
+  const lyricSpacing = () => (S.lyricsOn && S.score && S.score.lyrics
+    ? { lyricSize: 4, lyricWordSpace: 2, spacingLinear: 0.45, spacingNonLinear: 0.6 }
+    : { lyricSize: 4.5, lyricWordSpace: 1.2, spacingLinear: 0.25, spacingNonLinear: 0.6 });
+  function renderLyrics() {
+    const sc = S.score, src = sc && sc.lyrics, can = !!sc && !!sc.lyrics_possible;
+    $("lyricsOn").checked = S.lyricsOn;
+    $("lyricsOn").disabled = !src;
+    $("lyricsFind").hidden = !!src;
+    $("lyricsFind").disabled = !can;
+    $("lyricsEdit").hidden = !src;
+    $("lyricsHint").textContent = !sc ? ""
+      : src === "heard" ? "Heard by Whisper, a speech model: check them, since sung words are often misheard. Edit to fix them."
+      : src === "typed" ? "Your lyrics, lined up with the singing."
+      : can ? "Listen for the words in the vocal track and write them under the melody (a minute or two)."
+      : "Lyrics need a sung melody from the separated vocal track and faster-whisper (requirements-ml.txt).";
+  }
+  async function lyricsCall(body, msg) {
+    const panel = document.querySelector(".lyrics-panel");
+    panel.classList.add("busy");
+    const find = body.action === "find" || (body.action !== "remove" && !S.score.lyrics);
+    if (find) $("lyricsHint").textContent = "Listening for the words… (a minute or two; the first time also downloads the model)";
+    transport.pause(); setPlaying(false);
+    try {
+      const r = await api(`/api/pieces/${S.pieceId}/lyrics`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      S.score = await r.json();
+      S.xml = {};
+      if (body.action !== "remove") { S.lyricsOn = true; localStorage.setItem("lyrics", "1"); }
+      renderInfo();
+      await setLevel(S.level);
+      tick(true);
+      toast(msg);
+      return true;
+    } catch (e) {
+      if (e.message !== "locked") toast(`Couldn't change the lyrics: ${e.message}`, 6000);
+      return false;
+    } finally {
+      panel.classList.remove("busy");
+      renderLyrics();
+    }
+  }
+  async function openLyrics() {
+    try {
+      const r = await api(`/api/pieces/${S.pieceId}/lyrics`);
+      $("lyricsText").value = (await r.json()).text || "";
+    } catch (e) { return toast(`Couldn't load the lyrics: ${e.message}`, 5000); }
+    $("lyricsHeard").hidden = S.score.lyrics !== "typed";
+    $("lyricsDlg").showModal();
+  }
+  function setupLyrics() {
+    $("lyricsOn").onchange = () => {
+      S.lyricsOn = $("lyricsOn").checked;
+      localStorage.setItem("lyrics", S.lyricsOn ? "1" : "0");
+      render();
+    };
+    $("lyricsFind").onclick = () => lyricsCall({ action: "find" }, "Lyrics added");
+    $("lyricsEdit").onclick = openLyrics;
+    $("lyricsCancel").onclick = () => $("lyricsDlg").close();
+    $("lyricsSave").onclick = async () => {
+      $("lyricsDlg").close();
+      await lyricsCall({ action: "text", text: $("lyricsText").value }, "Lyrics saved");
+    };
+    $("lyricsHeard").onclick = async () => { $("lyricsDlg").close(); await lyricsCall({ action: "heard" }, "Back to the heard words"); };
+    $("lyricsRemove").onclick = async () => { $("lyricsDlg").close(); await lyricsCall({ action: "remove" }, "Lyrics removed"); };
+  }
+
   // ------------------------------------------------------------------ view: full score / lead sheet
   const leadSheet = () => S.view === "lead" && !!lv() && lv().parts.some((p) => p.id === "melody");
   function renderView() {
@@ -639,7 +716,7 @@
     const q = fromStart ? 0 : nowQ();
     if (playing) transport.pause();
     S.level = l; localStorage.setItem("level", l);
-    renderLevels(); renderAccomp(); renderDrums(); renderView();
+    renderLevels(); renderAccomp(); renderDrums(); renderView(); renderLyrics();
     buildPlayback();
     renderParts();
     renderPoly();
@@ -690,9 +767,9 @@
     box.innerHTML = "";
     const items = L ? L.polyrhythms : [];
     if (!items.length) {
-      const anyHard = S.score && S.score.levels.hard && S.score.levels.hard.polyrhythms.length;
-      box.innerHTML = `<p class="hint">${anyHard && S.level !== "hard"
-        ? "None at this level: tuplets are written as straight rhythms here. Switch to Hard to see them."
+      const anyMaster = S.score && S.score.levels.master && S.score.levels.master.polyrhythms.length;
+      box.innerHTML = `<p class="hint">${anyMaster && S.level !== "master"
+        ? "None at this level: tuplets are written as straight rhythms here. Switch to Master to see them."
         : "None detected."}</p>`;
       return;
     }
@@ -711,13 +788,13 @@
     const keyText = keyName(sc.key);
     const rows = [
       ["Tempo", tempoText(sc.bpm)], ["Meter", timeSig() + (sc.grid_edited && sc.time_sig_auto ? ` (detected ${sc.time_sig_auto})` : "")],
-      ["Key", keyText + (sc.key_auto && !sameKey(sc.key, sc.key_auto) ? ` (detected ${keyName(sc.key_auto)})` : "")
+      ["Key", (sc.transpose ? `written in ${keyName(sc.key_written)} (${signed(sc.transpose)} semitones); recorded in ` : "") + keyText + (sc.key_auto && !sameKey(sc.key, sc.key_auto) ? ` (detected ${keyName(sc.key_auto)})` : "")
               + (sc.key_locked ? " · notes kept in key" : "")], ["Length", `${Math.floor(sc.duration / 60)}:${String(Math.round(sc.duration % 60)).padStart(2, "0")}`],
       ["Bars", lv() ? lv().n_bars : "–"], ["Swing", Object.values(sc.levels).some((l) => l.swing) ? "yes" : "no"],
     ];
     for (const [k, v] of Object.entries(sc.engines || {})) rows.push([k[0].toUpperCase() + k.slice(1), v]);
     $("info").innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("");
-    const meta = [["Key", keyText],
+    const meta = [["Key", sc.transpose ? `${keyName(sc.key_written)} <small>(${signed(sc.transpose)})</small>` : keyText],
                   ["Time", timeSig()], ["Tempo", tempoText(sc.bpm)], ["Length", rows[3][1]]];
     $("pieceMeta").innerHTML = meta.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("");
   }
@@ -730,7 +807,7 @@
     // time spent on each chord node -> brightness/size ("where this song lives")
     const share = {};
     if (L) for (const c of L.chords) { const k = TonalField.chordNode(c); share[k] = (share[k] || 0) + (c.end - c.start); }
-    S.field.build({ key: sc ? sc.key : null, share });
+    S.field.build({ key: sc ? sc.key_written || sc.key : null, share });
   }
   function fieldNow(c) {
     if (S.field) S.field.now(c, transport.state === "started");
@@ -760,7 +837,7 @@
     $("score").innerHTML = ""; $("partsList").innerHTML = ""; $("polyList").innerHTML = ""; $("info").innerHTML = "";
     $("empty").classList.remove("hidden");
     history.replaceState(null, "", location.pathname + location.search);
-    buildField(); renderTiming(); renderKey(); renderAccomp();
+    buildField(); renderTiming(); renderKey(); renderTranspose(); renderAccomp();
   }
   async function deletePiece(id, title) {
     if (!confirm(`Delete “${title}”?\n\nIts recording and sheet music are removed from this Mac. This can't be undone.`)) return false;
@@ -799,7 +876,7 @@
     setSpeed(Math.round(S.speed * 100));
     renderInfo();
     renderTiming();
-    renderKey();
+    renderKey(); renderTranspose();
     renderAccomp();
     renderDrums();
     $("scoreWrap").scrollTop = 0;
@@ -887,18 +964,64 @@
       });
       S.score = await r.json();
       S.xml = {};
-      renderInfo(); renderKey();
+      renderInfo(); renderKey(); renderTranspose();
       await setLevel(S.level);
       tick(true);
       toast(msg);
     } catch (e) {
       if (e.message !== "locked") toast(`Couldn't change it: ${e.message}`, 5000);
-      renderKey();
+      renderKey(); renderTranspose();
     } finally {
       panel.classList.remove("busy");
     }
   }
+  // ------------------------------------------------------------------ transpose
+  const signed = (n) => (n > 0 ? "+" : n < 0 ? "−" : "") + Math.abs(n);
+  function renderTranspose() {
+    const sc = S.score, sel = $("transSel");
+    sel.innerHTML = "";
+    sel.disabled = !sc;
+    if (!sc) { $("transHint").textContent = ""; return; }
+    for (let n = 6; n >= -6; n--) {
+      const o = document.createElement("option");
+      const k = { tonic: (sc.key.tonic + n + 12) % 12, mode: sc.key.mode };
+      o.value = n;
+      o.textContent = n ? `${keyName(k)} (${signed(n)})` : `${keyName(k)} (recorded)`;
+      sel.appendChild(o);
+    }
+    const n = sc.transpose || 0;
+    sel.value = n;
+    $("transReset").disabled = !n;
+    $("transHint").textContent = n
+      ? `Every part is written and played ${Math.abs(n)} semitone${Math.abs(n) > 1 ? "s" : ""} ${n > 0 ? "higher" : "lower"}, in ${keyName(sc.key_written)}.`
+      : "Move the song to a key that suits your voice or instrument.";
+  }
+  async function setTranspose(n) {
+    if (!S.pieceId || !S.score || n === (S.score.transpose || 0)) return;
+    const panel = document.querySelector(".key-panel");
+    panel.classList.add("busy");
+    transport.pause(); setPlaying(false);
+    try {
+      const r = await api(`/api/pieces/${S.pieceId}/transpose`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ semitones: n }),
+      });
+      S.score = await r.json();
+      S.xml = {};
+      renderInfo(); buildField();
+      await setLevel(S.level);
+      tick(true);
+      toast(n ? `Transposed to ${keyName(S.score.key_written)}` : "Back to the recorded key");
+    } catch (e) {
+      if (e.message !== "locked") toast(`Couldn't transpose: ${e.message}`, 5000);
+    } finally {
+      panel.classList.remove("busy");
+      renderTranspose();
+    }
+  }
+
   function setupKey() {
+    $("transSel").onchange = () => setTranspose(+$("transSel").value);
+    $("transReset").onclick = () => setTranspose(0);
     $("keySel").onchange = () => {
       const [t, m] = $("keySel").value.split(" ");
       correctKey({ tonic: +t, mode: m }, `Now in ${keyName({ tonic: +t, mode: m })}`);
@@ -920,9 +1043,9 @@
     const here = sc.accomp_levels[S.level];
     const name = S.level[0].toUpperCase() + S.level.slice(1);
     let why = "";
-    if (style === "auto") why = here === "played" && S.level === "medium"
+    if (style === "auto") why = here === "played" && (S.level === "medium" || S.level === "hard")
       ? " This song uses notes outside its key, so Auto keeps what was played."
-      : " Auto: block chords on Easy, arpeggios on Medium, as played on Hard.";
+      : " Auto: block chords on Easy, arpeggios on Medium and Hard, as played on Master.";
     else if (style === "played" && S.level === "easy") why = " Easy always uses block chords.";
     if (here !== "played") why += " Built from the chord names.";
     $("accHint").textContent = `${name}: ${ACC_WORDS[here]}.${why}`;
@@ -962,7 +1085,7 @@
     let why = "";
     if (!sc.has_drums) why = style === "groove" ? " The recording has no drums: a plain beat for the meter, wherever there are chords."
       : " The recording has no drums. Groove adds a plain beat.";
-    else if (style === "auto") why = " Auto: a steady groove on Easy and Medium, the hits as played on Hard.";
+    else if (style === "auto") why = " Auto: a steady groove up to Hard, the hits as played on Master.";
     else if (here === "groove") why = " The pattern that repeats in each section; fills are left out.";
     $("drumHint").textContent = `${name}: ${DRUM_WORDS[here]}.${why}`;
   }
@@ -1161,7 +1284,7 @@
         pageWidth: u(wMm), pageHeight: u(hMm), scale: 100, adjustPageHeight: false, svgViewBox: true,
         breaks: "auto", header: "auto", footer: "none", justifyVertically: false,
         pageMarginLeft: u(13), pageMarginRight: u(13), pageMarginTop: u(12), pageMarginBottom: u(16),
-        spacingSystem: 12, mnumInterval: 0,
+        spacingSystem: 12, mnumInterval: 0, ...lyricSpacing(),
       });
       tk.loadData(new XMLSerializer().serializeToString(doc));
       const pages = tk.getPageCount();
@@ -1290,6 +1413,7 @@
     setupKey();
     setupAccomp();
     setupDrums();
+    setupLyrics();
     setupView();
     renderLevels();
     renderView();

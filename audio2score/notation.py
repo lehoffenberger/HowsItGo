@@ -17,7 +17,7 @@ from .rhythm import Window
 
 DRUM_POS = {"kick": ("F", 4, "normal"), "snare": ("C", 5, "normal"), "hat": ("G", 5, "x"),
             "crash": ("A", 5, "x")}
-LEVEL_TITLES = {"hard": "Hard", "medium": "Medium", "easy": "Easy"}
+LEVEL_TITLES = {"master": "Master", "hard": "Hard", "medium": "Medium", "easy": "Easy"}
 
 
 def _pitch(midi: int, flats: bool) -> m21pitch.Pitch:
@@ -148,6 +148,8 @@ def _build_staff(st, windows: list[Window], n_bars: int, bpb: int, flats: bool,
             el = _element(ev, (b - a) * unit, "", flats)
             if ev is not None and len(segs) > 1:
                 el.tie = tie.Tie("start" if i == 0 else "stop" if i == len(segs) - 1 else "continue")
+            if i == 0 and getattr(ev, "lyric", None):
+                el.lyrics.append(note.Lyric(ev.lyric[0], syllabic=ev.lyric[1], applyRaw=True))
             m = int(a // bpb)
             measures[m].insert((a - m * bpb) * unit, el)
     return measures

@@ -28,3 +28,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Whisper
+
+https://github.com/openai/whisper. Used for: the pretrained large-v3-turbo model (converted for
+faster-whisper, https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo) downloaded on first
+use by `audio2score/lyrics.py`. MIT License, Copyright (c) 2022 OpenAI.

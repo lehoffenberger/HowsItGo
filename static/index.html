@@ -129,11 +129,17 @@
         </div>
         <div class="loop-row"><label class="switch"><input type="checkbox" id="keyLock"><span class="sw"></span>Keep notes in key</label></div>
         <p class="hint" id="keyHint"></p>
+        <p class="eyebrow trans-label">Transpose</p>
+        <div class="key-row">
+          <select id="transSel" aria-label="Transpose to"></select>
+          <button type="button" id="transReset" class="link" title="Back to the key of the recording">Reset</button>
+        </div>
+        <p class="hint" id="transHint"></p>
       </section>
       <section class="panel accomp-panel">
         <h3>Piano part</h3>
         <div class="seg ts-seg" id="accSel" role="radiogroup" aria-label="How the piano part is written">
-          <button type="button" role="radio" data-acc="auto" title="Block chords on Easy, arpeggios on Medium, as played on Hard">Auto</button>
+          <button type="button" role="radio" data-acc="auto" title="Block chords on Easy, arpeggios on Medium and Hard, as played on Master">Auto</button>
           <button type="button" role="radio" data-acc="played" title="The notes heard in the recording">Played</button>
           <button type="button" role="radio" data-acc="block" title="Chords struck together, from the chord names">Block</button>
           <button type="button" role="radio" data-acc="arpeggio" title="Broken chords in the left hand, from the chord names">Arpeggio</button>
@@ -143,12 +149,21 @@
       <section class="panel drums-panel">
         <h3>Drums</h3>
         <div class="seg ts-seg" id="drumSel" role="radiogroup" aria-label="How the drum part is written">
-          <button type="button" role="radio" data-drums="auto" title="A steady groove on Easy and Medium, the hits as played on Hard; none if the song has no drums">Auto</button>
+          <button type="button" role="radio" data-drums="auto" title="A steady groove up to Hard, the hits as played on Master; none if the song has no drums">Auto</button>
           <button type="button" role="radio" data-drums="played" title="The hits heard in the recording">Played</button>
           <button type="button" role="radio" data-drums="groove" title="One clean pattern per section, or a plain beat for songs without drums">Groove</button>
           <button type="button" role="radio" data-drums="off" title="No drum part">Off</button>
         </div>
         <p class="hint" id="drumHint"></p>
+      </section>
+      <section class="panel lyrics-panel">
+        <h3>Lyrics</h3>
+        <div class="loop-row"><label class="switch"><input type="checkbox" id="lyricsOn"><span class="sw"></span>Show lyrics</label></div>
+        <div class="lyr-row">
+          <button type="button" id="lyricsFind" class="pill">Find lyrics</button>
+          <button type="button" id="lyricsEdit" class="pill">Edit</button>
+        </div>
+        <p class="hint" id="lyricsHint"></p>
       </section>
       <section class="panel">
         <h3>Mixer</h3>
@@ -205,7 +220,7 @@
         </svg>
         <h2>Nothing on the air yet</h2>
         <p>Tune in a song: upload a file or voice memo, paste a YouTube link, or record with the mic.
-          You'll get three arrangements, <b>Easy</b>, <b>Medium</b> and <b>Hard</b>, with melody, chords, bass and drums.</p>
+          You'll get four arrangements, <b>Easy</b>, <b>Medium</b>, <b>Hard</b> and <b>Master</b>, with melody, chords, bass and drums.</p>
         <button class="tune-in big" onclick="document.getElementById('newBtn').click()">+ Tune in a song</button>
       </div>
       <div id="score" class="score"></div>
@@ -213,6 +228,21 @@
   </main>
   <div class="scrim" id="scrim"></div>
 
+  <dialog id="lyricsDlg">
+    <form method="dialog">
+      <h2>Lyrics</h2>
+      <p class="hint">Fix misheard words or paste the real lyrics. Words that match what was sung keep their
+        timing, and the rest are spread out between them. Line breaks don't matter.</p>
+      <textarea id="lyricsText" rows="14" spellcheck="true" aria-label="Lyrics"></textarea>
+      <div class="dlg-actions">
+        <button type="button" id="lyricsRemove" class="ghost">Remove lyrics</button>
+        <button type="button" id="lyricsHeard" class="ghost">Use the heard words</button>
+        <span class="spacer"></span>
+        <button type="button" id="lyricsCancel" class="ghost">Cancel</button>
+        <button type="button" id="lyricsSave" class="tune-in">Save</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="newDlg">
     <form method="dialog" id="newForm">
       <h2>Tune in a song</h2>

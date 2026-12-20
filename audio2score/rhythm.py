@@ -410,13 +410,15 @@ class GridSpec:
 
 
 GRIDS = {
-    "hard": GridSpec((1, 2, 4, 3, 6), True, Fraction(1, 4)),     # 16ths, triplets, sextuplets
-    "medium": GridSpec((1, 2, 4, 3), False, Fraction(1, 4)),     # 16ths and 8th-note triplets
+    "master": GridSpec((1, 2, 4, 3, 6), True, Fraction(1, 4)),   # 16ths, triplets, sextuplets
+    "hard": GridSpec((1, 2, 4, 3), False, Fraction(1, 4)),       # 16ths and 8th-note triplets
+    "medium": GridSpec((1, 2), False, Fraction(1, 2)),           # 8ths
     "easy": GridSpec((1, 2), False, Fraction(1, 2)),             # 8ths
 }
 GRIDS_COMPOUND = {
-    "hard": GridSpec((1, 3, 6, 2, 4), False, Fraction(1, 6), True),   # 8ths, 16ths, duplets
-    "medium": GridSpec((1, 3, 6, 2), False, Fraction(1, 6), True),
+    "master": GridSpec((1, 3, 6, 2, 4), False, Fraction(1, 6), True),  # 8ths, 16ths, duplets
+    "hard": GridSpec((1, 3, 6, 2), False, Fraction(1, 6), True),
+    "medium": GridSpec((1, 3), False, Fraction(1, 3), True),          # 8ths
     "easy": GridSpec((1, 3), False, Fraction(1, 3), True),            # 8ths
 }
 

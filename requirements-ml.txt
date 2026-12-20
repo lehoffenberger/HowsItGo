@@ -4,3 +4,5 @@ basic-pitch>=0.4
 torchcrepe
 setuptools<81   # basic-pitch's resampy dependency still imports pkg_resources
 onnxruntime>=1.17   # GAME singing transcription (model downloaded on first use)
+faster-whisper>=1.1   # lyrics (Whisper large-v3-turbo, downloaded on first use)
+pyphen>=0.14   # syllables for the lyrics

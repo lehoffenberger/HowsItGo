@@ -20,7 +20,7 @@ from audio2score.rhythm import TIME_SIGS
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Audio -> sheet music at three difficulty levels")
+    ap = argparse.ArgumentParser(description="Audio -> sheet music at four difficulty levels")
     sub = ap.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("transcribe")
     t.add_argument("audio")

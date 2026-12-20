@@ -22,7 +22,7 @@ def f1(pred, truth, match):
     return (2 * prec * rec / (prec + rec) if prec + rec else 0.0), prec, rec
 
 
-def main(folder, truth_path, level="hard"):
+def main(folder, truth_path, level="master"):
     score = json.load(open(f"{folder}/score.json"))
     truth = json.load(open(truth_path))
     L = score["levels"][level]

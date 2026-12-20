@@ -2,9 +2,10 @@
 
 *"How's it go?"* — play it a song and it shows you how it goes.
 
-Turn a recording into sheet music at three difficulty levels — **Easy, Medium, Hard** —
-with separate **melody, piano/chords, bass and drum** parts, then practice with a player that highlights
-notes as they play, changes speed, loops bars, and lets you show/mute/solo each part.
+Turn a recording into sheet music at four difficulty levels — **Easy, Medium, Hard, Master** —
+with separate **melody, piano/chords, bass and drum** parts and the **lyrics** under the tune, then practice
+with a player that highlights notes as they play, changes speed, loops bars, transposes, and lets you
+show/mute/solo each part.
 
 It also detects **polyrhythms**: triplets in one part against straight 8ths/16ths in another (3:2, 3:4…),
 and cross-rhythm groupings inside a part (dotted-8th "4 against 3", dotted-quarter "2 against 3", hemiola).
@@ -88,8 +89,14 @@ A transcribed strummed guitar is mostly noise on paper, so the **Piano part** pa
 accompaniment from the chord names instead: **Block** (chords struck on the bar or half bar, root in the
 left hand) or **Arpeggio** (broken chords in the left hand in 8th notes: root-3rd-5th-octave-5th-3rd in
 6/8, root-5th-octave-5th in 4/4; quarter notes on Easy in simple time). **Played** keeps the transcribed
-notes. **Auto** (the default) gives block chords on Easy, arpeggios on Medium and the notes as played on
-Hard; for a song that uses notes outside its key on purpose (see above) Medium keeps the notes as played.
+notes. **Auto** (the default) gives block chords on Easy, arpeggios on Medium and Hard, and the notes as
+played on Master; for a song that uses notes outside its key on purpose (see above) Medium and Hard keep the
+notes as played.
+
+The transcribed piano part leaves out blips above the treble staff (from G5) that are an overtone of a
+chord still ringing: short notes, an octave or more above everything else sounding, that the note finder
+hears in a bright attack. On *Avalanche* that removes 23 notes up to D♯7 that sat on ledger lines high over
+the right hand, and 4 on *Lost in the Ocean*.
 
 Block chords and arpeggios are fitted under the written melody so they don't grate against it: a chord
 tone a half step (or a minor 9th) from a tune note sounding with it, F against the tune's E, is swapped for
@@ -103,14 +110,41 @@ The **Drums** panel writes **Played** (the hits heard), **Groove** (in each 8-ba
 back in at least half of its bars, so fills and stray detections drop out; on Easy only the hits on the
 beat), or **Off**. For a song without drums, Groove adds a plain beat for the meter wherever there are
 chords: kick on 1 (and 3), snare on the backbeats, hi-hat 8ths; kick on 1 and snare on 4 in 6/8; kick on 1
-and snare on 2 and 3 in 3/4. **Auto** gives the groove on Easy and Medium, the hits on Hard, and no drums
-for a drumless song.
+and snare on 2 and 3 in 3/4. **Auto** gives the groove up to Hard, the hits on Master, and no drums for a
+drumless song.
 
 ### Lead sheet
 
 **View → Lead sheet** shows only the melody with chord names above it, the usual way songs are written for
 singers and players who make up their own accompaniment. The other parts keep playing as a backing track,
 and the PDF of this view is the lead sheet.
+
+### Lyrics
+
+New songs with a sung melody get their lyrics: [Whisper](https://github.com/openai/whisper) (large-v3-turbo,
+through [faster-whisper](https://github.com/SYSTRAN/faster-whisper)) listens to the separated vocal track for
+the words and when each is sung, [pyphen](https://github.com/Kozea/Pyphen) splits them into syllables, and
+each syllable goes under the melody note sung with it. For songs made before, **Lyrics → Find lyrics** does
+the same (a minute or two; the first time also downloads the ~1.6 GB model). **Show lyrics** hides or shows
+them in the score, the lead sheet and the PDF.
+
+Sung words are harder to hear than speech, so check them: **Edit** opens the words as text to fix or to
+replace with the real lyrics. Words that match what was heard keep its timing; the rest share the time
+between them. **Use the heard words** goes back.
+
+The words also find notes the melody transcription merged: a singer repeating a pitch on a new word
+("…the avalanche *drops*") often comes out as one long note. Where a heard word starts well inside a note
+that already carries the word before it, the note is split there. On *Avalanche* that restores 13 notes; on
+*Lost in the Ocean* it changes the melody's scores within noise (see Accuracy).
+
+Medium and Easy write fewer notes than a fast singer sings syllables, so there several words can share a
+note.
+
+### Transpose
+
+**Key → Transpose** writes and plays the whole song up to six semitones higher or lower, to suit a voice or
+an instrument (the menu names the key it lands in). Chord names, the key signature and every part move
+together; generated piano and bass parts stay in their usual range.
 
 ### Live key & chords
 
@@ -191,14 +225,15 @@ The MusicXML files open in MuseScore, Finale, Sibelius, Dorico, etc.
 
 | | Rhythm grid | Melody and bass | Piano | Drums |
 |---|---|---|---|---|
-| **Hard** | 16ths, triplets, sextuplets | every note (flickers under ~1/8 beat folded in) | transcribed voicings (up to 5+4 notes) | full kit, ghost notes, crashes |
-| **Medium** | 16ths, 8th-note triplets | notes shorter than a 16th folded into neighbours | transcribed, max 3+2 notes | no ghost notes |
-| **Easy** | 8ths | notes shorter than an 8th folded into neighbours | generated triads + root, struck each bar | no ghost notes, crashes on downbeats |
+| **Master** | 16ths, triplets, sextuplets | every note (flickers under ~1/8 beat folded in) | transcribed voicings (up to 5+4 notes) | full kit, ghost notes, crashes |
+| **Hard** | 16ths, 8th-note triplets | notes shorter than a 16th folded into neighbours | transcribed, max 3+2 notes (or arpeggios) | groove; no ghost notes |
+| **Medium** | 8ths (no 16ths or triplets) | notes shorter than an 8th folded into neighbours | arpeggios in 8ths, or transcribed max 3+2 | groove in 8ths |
+| **Easy** | 8ths | notes shorter than an 8th folded into neighbours; leaps folded back | generated triads + root, struck each bar | groove on the beats, crashes on downbeats |
 
 Simplifying keeps the tune: a short note is merged with its neighbour and the more important of the two
 pitches survives at its own place in the bar (importance = metric position + length + loudness + "is it a
 chord tone"), so runs become 8ths on the beat and grace notes disappear without moving the downbeat.
-Swing is detected and written as straight 8ths with a *Swing* marking below Hard (the player swings them back).
+Swing is detected and written as straight 8ths with a *Swing* marking below Master (the player swings them back).
 
 10. **Engraving** – music21 → MusicXML (events split at bar lines and tuplet boundaries, rests aligned);
     the player renders with [Verovio](https://www.verovio.org) and plays with [Tone.js](https://tonejs.github.io).
@@ -206,13 +241,13 @@ Swing is detected and written as straight 8ths with a *Swing* marking below Hard
 ## Accuracy
 
 `tests/make_test_song.py` synthesizes a 16-bar song with known notes (including a 3:2 triplet passage);
-`tests/evaluate.py` scores a transcription against it. On that song (ML engine, Hard level):
+`tests/evaluate.py` scores a transcription against it. On that song (ML engine, Master level):
 
 | | F1 |
 |---|---|
 | Melody (onset ±0.07 beat + exact pitch) | 0.98 |
-| Bass | 0.95 |
-| Kick / snare / hi-hat | 1.00 / 0.81 / 0.92 (Medium's groove: 1.00 / 1.00 / 0.97) |
+| Bass | 0.93 |
+| Kick / snare / hi-hat | 1.00 / 0.81 / 0.92 (Hard's groove: 1.00 / 1.00 / 0.97) |
 | Chords (per beat) | 1.00 |
 | Tempo, meter, key, polyrhythm (bars 9–10, 3:2) | all correct |
 
@@ -226,10 +261,10 @@ come out right for all of them, and for the real 6/8 and 4/4 recordings tried so
 ```
 
 Synthetic audio is much easier than real recordings. Expect good results on solo instruments and clear
-mixes, and a Hard score that needs some hand-correction on dense full-band mixes.
+mixes, and a Master score that needs some hand-correction on dense full-band mixes.
 
 On a real song, *Lost in the Ocean* (bars 5–17, scored against a published piano cover's melody, which
-irons out some of the singer's anticipations, so 1.00 isn't reachable), the written Hard melody:
+irons out some of the singer's anticipations, so 1.00 isn't reachable), the written Master melody:
 
 | Note finder | notes (of 63) | pitch sequence | onset F1 (±1 8th) | note F1 (onset + pitch) |
 |---|---|---|---|---|
@@ -244,7 +279,15 @@ passages (at bars 129–139 the recording plays C–Am–F–G where the cover w
 recording's own chords in the 35 bars where it clearly spells a different triad, the app is right 0.93 of the
 time (0.84 before).
 
-On the a cappella *Twinkle Twinkle* the written tune matches the textbook melody 0.72 (Hard) to 0.73
+Splitting held notes where a heard word starts (see Lyrics) on the same bars: 64 notes, pitch sequence 0.70,
+onset F1 0.87, note F1 0.60 on Master (0.73 / 0.86 / 0.62 without); 0.54 / 0.73 / 0.59 on Medium (0.52 /
+0.70 / 0.58). Within noise for this song, whose melody errors are not merged repeats.
+
+A trained chord model, [BTC](https://github.com/jayg996/BTC-ISMIR19), was tried on the same song: 0.71 against
+the cover and 0.95 against the recording's own chords (0.69 / 0.93 built in), about three bars in 141, so it
+isn't used.
+
+On the a cappella *Twinkle Twinkle* the written tune matches the textbook melody 0.72 (Master) to 0.73
 (Easy), up from 0.68–0.69. GAME's sampling is slightly random, so a re-run can differ by a note or two.
 
 `tests/vocal_check.py` synthesizes a sung line with vibrato, scoops, slides, drift and consonants and scores
