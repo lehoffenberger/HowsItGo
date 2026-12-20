@@ -166,7 +166,7 @@ def analyze(path: str, out_dir: str, engine: str = "auto", title: str | None = N
         grid = rhythm.BeatGrid(grid.times[bpb:], bpb, grid.bpm, grid.compound)
     progress("chords", 0.88, "key and chords")
     harm_mix = (stems["other"] + 0.6 * stems["bass"]) if separated else stems["other"]
-    hf = harmony.harmony_frames(harm_mix, sr)
+    hf = harmony.harmony_frames(harm_mix, sr, y_low=(stems["other"] + stems["bass"]) if separated else stems["other"])
     chroma, energy = harmony.pool_frames(hf, grid.times)
     key_profile = chroma.sum(axis=1) if chroma.size else np.ones(12)
     key_profile = key_profile / (key_profile.sum() or 1.0)
@@ -238,7 +238,8 @@ def chords_on_grid(grid: rhythm.BeatGrid, hf: dict, bass_on: list[float], bass_m
             k = int(np.floor(b + 0.25))
             if 0 <= k < len(bass_pc):
                 bass_pc[k] = m % 12
-    return harmony.recognize_chords(chroma, energy, grid.beats_per_bar, bass_pc, float(grid.unit), scale)
+    return harmony.recognize_chords(chroma, energy, grid.beats_per_bar, bass_pc, float(grid.unit), scale,
+                                    harmony.pool_low(hf, grid.times))
 
 
 def set_key(analysis: dict, tonic: int | None = None, mode: str | None = None, lock: bool | None = None,

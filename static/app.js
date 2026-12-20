@@ -21,6 +21,7 @@
     tk: null, spans: [], measures: [], active: new Set(), nowMeasure: -1, anchorBar: null,
     toneParts: [], synths: {}, channels: {}, metro: null, metroLoop: null, renderToken: 0,
     meters: {}, field: null, lastChordKey: null, bus: null, reverb: null, room: "studio", pdfTk: null,
+    view: localStorage.getItem("view") === "lead" ? "lead" : "score", partsKept: {},
   };
   const transport = Tone.getTransport();
   transport.PPQ = PPQ;
@@ -497,9 +498,10 @@
     const parts = [...doc.querySelectorAll("score-partwise > part")];
     let harmonyKept = false;
     let visible = 0;
+    const lead = leadSheet();
     scoreParts.forEach((sp, i) => {
       const info = L.parts[i];
-      const show = info && S.parts[info.id] ? S.parts[info.id].show : true;
+      const show = lead ? !!info && info.id === "melody" : info && S.parts[info.id] ? S.parts[info.id].show : true;
       const partEl = parts.find((p) => p.getAttribute("id") === sp.getAttribute("id"));
       if (!show) { sp.remove(); partEl && partEl.remove(); return; }
       visible++;
@@ -596,6 +598,29 @@
   }
 
   // ------------------------------------------------------------------ side panel
+  // ------------------------------------------------------------------ view: full score / lead sheet
+  const leadSheet = () => S.view === "lead" && !!lv() && lv().parts.some((p) => p.id === "melody");
+  function renderView() {
+    const hasTune = !!lv() && lv().parts.some((p) => p.id === "melody");
+    document.querySelectorAll("#viewSel button").forEach((b) => {
+      const on = b.dataset.view === (hasTune ? S.view : "score");
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-checked", on);
+      b.disabled = b.dataset.view === "lead" && !!S.score && !hasTune;
+      if (b.dataset.view === "lead") b.title = b.disabled ? "This song has no melody line to write a lead sheet from"
+        : "The melody with chord names above it; the other parts still play";
+    });
+  }
+  function setView(v) {
+    if (v === S.view) return;
+    S.view = v; localStorage.setItem("view", v);
+    renderView();
+    render();
+  }
+  function setupView() {
+    document.querySelectorAll("#viewSel button").forEach((b) => (b.onclick = () => setView(b.dataset.view)));
+  }
+
   function renderLevels() {
     $("levels").innerHTML = "";
     for (const l of LEVELS) {
@@ -614,7 +639,7 @@
     const q = fromStart ? 0 : nowQ();
     if (playing) transport.pause();
     S.level = l; localStorage.setItem("level", l);
-    renderLevels(); renderAccomp();
+    renderLevels(); renderAccomp(); renderDrums(); renderView();
     buildPlayback();
     renderParts();
     renderPoly();
@@ -751,17 +776,23 @@
     if (!list.some((p) => p.state === "done")) $("empty").classList.remove("hidden");
     return true;
   }
+  /** Mixer state for every part any level has (a part can appear later: drums added as a groove). */
+  function syncParts() {
+    const keep = S.parts, prev = S.partsKept || {};
+    S.parts = {};
+    for (const l of LEVELS) for (const p of (S.score.levels[l] || { parts: [] }).parts) {
+      const old = keep[p.id] || prev[p.id];
+      if (!S.parts[p.id]) S.parts[p.id] = old ? { ...old, solo: false } : { name: p.name, show: true, play: true, solo: false, vol: 0 };
+    }
+    S.partsKept = { ...prev, ...keep };
+  }
   async function loadPiece(id) {
     transport.stop(); setPlaying(false); transport.ticks = 0;
     S.pieceId = id; S.xml = {};
     S.score = await (await api(`/api/pieces/${id}/score.json`)).json();
     history.replaceState(null, "", `#${id}`);
     $("empty").classList.add("hidden");
-    const keep = S.parts;
-    S.parts = {};
-    for (const l of LEVELS) for (const p of (S.score.levels[l] || { parts: [] }).parts) {
-      if (!S.parts[p.id]) S.parts[p.id] = keep[p.id] ? { ...keep[p.id], solo: false } : { name: p.name, show: true, play: true, solo: false, vol: 0 };
-    }
+    syncParts();
     if (!LEVELS.includes(S.level) || !S.score.levels[S.level]) S.level = LEVELS.find((l) => S.score.levels[l]) || "medium";
     S.loop = { on: false, from: 1, to: Math.min(4, Object.values(S.score.levels)[0].n_bars) };
     $("loopOn").checked = false;
@@ -770,6 +801,7 @@
     renderTiming();
     renderKey();
     renderAccomp();
+    renderDrums();
     $("scoreWrap").scrollTop = 0;
     await setLevel(S.level, true);   // a new piece always starts at bar 1
     tick(true);
@@ -915,6 +947,49 @@
       panel.classList.remove("busy");
       renderAccomp();
     }
+  }
+  // ------------------------------------------------------------------ drums: as played / groove / off
+  const DRUM_WORDS = { played: "the hits as played", groove: "a steady groove", off: "no drums" };
+  function renderDrums() {
+    const sc = S.score, style = (sc && sc.drums_style) || "auto";
+    document.querySelectorAll("#drumSel button").forEach((b) => {
+      b.setAttribute("aria-checked", !!sc && b.dataset.drums === style);
+      b.disabled = !sc || (b.dataset.drums === "played" && !sc.has_drums);
+    });
+    if (!sc || !sc.drums_levels) { $("drumHint").textContent = ""; return; }
+    const here = sc.drums_levels[S.level];
+    const name = S.level[0].toUpperCase() + S.level.slice(1);
+    let why = "";
+    if (!sc.has_drums) why = style === "groove" ? " The recording has no drums: a plain beat for the meter, wherever there are chords."
+      : " The recording has no drums. Groove adds a plain beat.";
+    else if (style === "auto") why = " Auto: a steady groove on Easy and Medium, the hits as played on Hard.";
+    else if (here === "groove") why = " The pattern that repeats in each section; fills are left out.";
+    $("drumHint").textContent = `${name}: ${DRUM_WORDS[here]}.${why}`;
+  }
+  async function setDrums(style) {
+    if (!S.pieceId || !S.score || style === (S.score.drums_style || "auto")) return;
+    const panel = document.querySelector(".drums-panel");
+    panel.classList.add("busy");
+    transport.pause(); setPlaying(false);
+    try {
+      const r = await api(`/api/pieces/${S.pieceId}/drums`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ style }),
+      });
+      S.score = await r.json();
+      S.xml = {};
+      syncParts();
+      await setLevel(S.level);
+      tick(true);
+      toast(style === "auto" ? "Drums: automatic" : `Drums: ${DRUM_WORDS[style]}`);
+    } catch (e) {
+      if (e.message !== "locked") toast(`Couldn't change it: ${e.message}`, 5000);
+    } finally {
+      panel.classList.remove("busy");
+      renderDrums();
+    }
+  }
+  function setupDrums() {
+    document.querySelectorAll("#drumSel button").forEach((b) => (b.onclick = () => setDrums(b.dataset.drums)));
   }
   function setupAccomp() {
     document.querySelectorAll("#accSel button").forEach((b) => (b.onclick = () => setAccomp(b.dataset.acc)));
@@ -1214,7 +1289,10 @@
     setupTiming();
     setupKey();
     setupAccomp();
+    setupDrums();
+    setupView();
     renderLevels();
+    renderView();
   }
 
   wire();

@@ -365,6 +365,48 @@ def build_bass(raw: list[Ev], level: str, ctx) -> Part | None:
     return Part("bass", PART_NAMES["bass"], [Staff("main", "bass", evs)], windows)
 
 
+def _melody_over(mel: list[QEvent], a: Fraction, b: Fraction, min_overlap: Fraction = Fraction(1, 4)) -> list[int]:
+    """Melody pitches sounding for at least min_overlap beats (or all of a shorter span) within [a, b)."""
+    need = min(min_overlap, b - a)
+    return [e.pitches[0] for e in mel if e.pitches and min(b, e.end) - max(a, e.start) >= need]
+
+
+def _clashes(p: int, melody: list[int], cover: bool = True) -> bool:
+    """A chord tone grates against the tune a half step (or a minor 9th) away from a tune note, F against
+    E. With cover, a tone at or above the tune also counts: it would cover a tune sung in the treble.
+    (A low, bass-clef tune is accompanied from above, as a guitar or a pianist's right hand would.)"""
+    return any(abs(m - p) % 12 == 1 or (cover and p >= m - 1) for m in melody)
+
+
+def fit_under_melody(pitches: tuple[int, ...], chord_pcs: list[int], melody: list[int], low: int = 36,
+                     cover: bool = True) -> tuple[int, ...]:
+    """Chord tones re-chosen so none clashes with the melody: a clashing tone moves down an octave if
+    that clears it, else becomes the nearest other chord tone that doesn't clash, else is dropped."""
+    if not melody:
+        return pitches
+    out = []
+    for p in pitches:
+        if not _clashes(p, melody, cover):
+            out.append(p)
+            continue
+        q = p - 12
+        while q >= low and _clashes(q, melody, cover) and cover and any(q >= m - 1 for m in melody):
+            q -= 12
+        if q >= low and not _clashes(q, melody, cover):
+            out.append(q)
+            continue
+        alts = sorted((n for pc in chord_pcs for n in range(low + (pc - low) % 12, p + 13, 12)
+                       if not _clashes(n, melody, cover)), key=lambda n: (abs(n - p), n))
+        if alts:
+            out.append(alts[0])
+    return tuple(sorted(set(out)))
+
+
+def _treble_tune(mel: list[QEvent]) -> bool:
+    ps = [e.pitches[0] for e in mel if e.pitches]
+    return bool(ps) and float(np.median(ps)) >= 60
+
+
 def _generated_accompaniment(level: str, ctx) -> Part | None:
     """Triads (sevenths above Easy) voiced close to each other, root in the left hand; struck on every
     bar (Easy) or half bar (Medium/Hard) that the chord lasts."""
@@ -375,6 +417,8 @@ def _generated_accompaniment(level: str, ctx) -> Part | None:
         return None
     rh, lh = [], []
     prev = None
+    mel = ctx.get("melody") or []
+    cover = _treble_tune(mel)
     every = bpb if level == "easy" or bpb % 2 else bpb // 2
     for c in segs:
         s, e = max(0, c["start"]), min(n_beats, c["end"])
@@ -384,9 +428,12 @@ def _generated_accompaniment(level: str, ctx) -> Part | None:
         prev = v
         root = bass_root(c["root"])
         strikes = sorted({s} | {b for b in range(s, e) if b % every == 0})
+        pcs = [(c["root"] + k) % 12 for k in harmony.QUALITIES[harmony.SIMPLE[c["quality"]]][0]]
         for a, b in zip(strikes, strikes[1:] + [e]):
-            rh.append(QEvent(Fraction(a), Fraction(b), v, (), 0.6))
-            lh.append(QEvent(Fraction(a), Fraction(b), (root,), (), 0.7))
+            over = _melody_over(mel, Fraction(a), Fraction(b))
+            vv = fit_under_melody(v, pcs, over, low=48, cover=cover) or v[:1]
+            rh.append(QEvent(Fraction(a), Fraction(b), vv, (), 0.6))
+            lh.append(QEvent(Fraction(a), Fraction(b), fit_under_melody((root,), pcs[:1], over, cover=cover) or (root,), (), 0.7))
     return Part("chords", PART_NAMES["chords"], [Staff("rh", "treble", rh), Staff("lh", "bass", lh)],
                 [Window(b, 1, 1, ctx["grid"].compound) for b in range(n_beats)])
 
@@ -427,6 +474,8 @@ def _arpeggio_accompaniment(level: str, ctx) -> Part | None:
     if not segs:
         return None
     compound = grid.compound
+    mel = ctx.get("melody") or []
+    cover = _treble_tune(mel)
     step = Fraction(1, 3) if compound else Fraction(1, 1) if level == "easy" else Fraction(1, 2)
     figure = ARPEGGIO["compound" if compound else "simple"]
     lh = []
@@ -438,10 +487,15 @@ def _arpeggio_accompaniment(level: str, ctx) -> Part | None:
         iv = harmony.QUALITIES[q][0]
         root = bass_root(c["root"])
         tones = [root + iv[0], root + iv[1], root + iv[2], root + 12, root + 12 + iv[1]]
+        pcs = [(c["root"] + k) % 12 for k in iv]
         t, i = Fraction(s), 0
         while t < e:
-            lh.append(QEvent(t, min(t + step, Fraction(e)), (tones[figure[i % len(figure)]],), (), 0.62 if i % len(figure) else 0.72))
-            t += step
+            u = min(t + step, Fraction(e))
+            p = tones[figure[i % len(figure)]]
+            fit = fit_under_melody((p,), pcs, _melody_over(mel, t, u, Fraction(1, 6)), cover=cover)
+            if fit:
+                lh.append(QEvent(t, u, fit[:1], (), 0.62 if i % len(figure) else 0.72))
+            t = u
             i += 1
     return Part("chords", PART_NAMES["chords"], [Staff("lh", "bass", lh)],
                 [Window(b, 1, 3 if compound else 1 if level == "easy" else 2, compound) for b in range(n_beats)])
@@ -473,6 +527,11 @@ def build_chords(raw: list[Ev], level: str, ctx) -> Part | None:
 
 
 def build_drums(raw: list[tuple[float, str, float]], level: str, ctx) -> Part | None:
+    style = ctx.get("drums", "played")
+    if style == "off":
+        return None
+    if style == "groove":
+        return _groove(raw, level, ctx)
     if not raw:
         return None
     n_beats, bpb, grid = ctx["n_beats"], ctx["bpb"], ctx["grid"]
@@ -488,6 +547,97 @@ def build_drums(raw: list[tuple[float, str, float]], level: str, ctx) -> Part | 
     return Part("drums", PART_NAMES["drums"], [Staff("main", "percussion", line)], windows)
 
 
+DRUM_STYLES = ("auto", "played", "groove", "off")
+
+
+def drum_style(analysis: dict, level: str) -> str:
+    """How the drum part is written at this level: "played" (the transcribed hits), "groove" (one clean
+    pattern per 8-bar section, from the hits, or a plain beat for the meter when the song has no drums)
+    or "off". Automatically: the hits on Hard, the groove on Easy and Medium, none for a drumless song."""
+    style = analysis.get("drums_style") or "auto"
+    if style != "auto":
+        return style
+    if not analysis["parts"].get("drums"):
+        return "off"
+    return "played" if level == "hard" else "groove"
+
+
+def _plain_beat(bpb: int, compound: bool, steps: int) -> dict[str, set[int]]:
+    """A beat for the meter, in 8th-note steps: kick on 1 (and the middle of a 4-beat bar), snare on
+    the backbeats, hi-hat on every 8th."""
+    n = bpb * steps
+    if bpb == 3 and not compound:            # waltz: kick on 1, snare on 2 and 3
+        kick, snare = {0}, {steps, 2 * steps}
+    elif bpb % 2 == 0:
+        kick = {b * steps for b in range(0, bpb, 2)}
+        snare = {b * steps for b in range(1, bpb, 2)}
+    else:                                    # 5/4, 7/8...: kick on 1, snare on the last beat
+        kick, snare = {0}, {(bpb - 1) * steps}
+    return {"kick": kick, "snare": snare, "hat": set(range(n))}
+
+
+def _groove(raw: list[tuple[float, str, float]], level: str, ctx) -> Part | None:
+    """A drummer's part rather than a transcript: in each 8-bar section, the hits that come back in at
+    least half of its bars (fills and stray detections drop out), repeated on every bar where the
+    recording has drums. With no drums in the recording: a plain beat wherever there are chords."""
+    grid: BeatGrid = ctx["grid"]
+    bpb, n_beats, ct = ctx["bpb"], ctx["n_beats"], ctx["ct"]
+    compound = grid.compound
+    steps = 3 if compound else 2           # 8th notes
+    n_bars, per_bar = n_beats // bpb, bpb * steps
+    kit = ("kick", "snare", "hat")
+    bars: dict[int, dict[str, set[int]]] = {}
+    for b, d, v in raw:
+        d = "hat" if d == "crash" else d
+        if d not in kit or (d == "snare" and v < 0.3):   # ghost notes (and quiet misreadings) don't vote
+            continue
+        k = int(round(b * steps))
+        bar, pos = divmod(k, per_bar)
+        if 0 <= bar < n_bars and abs(b * steps - k) < 0.35:
+            bars.setdefault(bar, {x: set() for x in kit})[d].add(pos)
+    active = {bar for bar, hits in bars.items() if sum(len(h) for h in hits.values()) >= 3}
+
+    def majority(group):
+        return {d: {pos for pos in range(per_bar) if sum(pos in bars[g][d] for g in group) * 2 >= len(group)}
+                for d in kit}
+
+    if active:
+        whole = majority(sorted(active))
+        pattern = {}
+        for s in range(0, n_bars, 8):
+            group = [g for g in range(s, s + 8) if g in active]
+            pat = majority(group) if len(group) >= 2 else whole
+            if not pat["kick"] and not pat["snare"]:
+                pat = whole
+            for g in group:
+                pattern[g] = pat
+    else:
+        beat = _plain_beat(bpb, compound, steps)
+        played = {int(c["start"] // bpb) for c in ct.segs} | {int(c["end"] - 1) // bpb for c in ct.segs}
+        for c in ct.segs:
+            played |= set(range(int(c["start"] // bpb), int((c["end"] - 1) // bpb) + 1))
+        pattern = {g: beat for g in played if 0 <= g < n_bars}
+    if not pattern:
+        return None
+    vel = {"kick": 0.8, "snare": 0.75, "hat": 0.5}
+    evs = []
+    prev = None
+    for g in sorted(pattern):
+        pat = pattern[g]
+        for pos in range(per_bar):
+            on_beat = pos % steps == 0
+            ds = tuple(d for d in kit if pos in pat[d] and (level != "easy" or on_beat))
+            if ds:
+                t = Fraction(g * per_bar + pos, steps)
+                evs.append(QEvent(t, t + Fraction(1, steps), (), ds, max(vel[d] for d in ds)))
+        if prev is None or g - prev > 1:   # a crash where the drums come in
+            evs.append(QEvent(Fraction(g * bpb), Fraction(g * bpb) + Fraction(1, steps), (), ("crash",), 0.8))
+        prev = g
+    windows = [Window(b, 1, 1 if level == "easy" else steps, compound) for b in range(n_beats)]
+    line = voice_line(evs, False, Fraction(0), windows, drum=True)
+    return Part("drums", PART_NAMES["drums"], [Staff("main", "percussion", line)], windows)
+
+
 # --------------------------------------------------------------------------------------
 # public API
 # --------------------------------------------------------------------------------------
@@ -500,7 +650,8 @@ def build_level(analysis: dict, level: str) -> dict:
     n_bars = max(1, ceil(end_beat / bpb))
     n_beats = n_bars * bpb
     ct = ChordTrack(analysis["chords"], n_beats)
-    ctx = {"grid": grid, "bpb": bpb, "n_beats": n_beats, "ct": ct, "accomp": accomp_style(analysis, level)}
+    ctx = {"grid": grid, "bpb": bpb, "n_beats": n_beats, "ct": ct, "accomp": accomp_style(analysis, level),
+           "drums": drum_style(analysis, level)}
 
     def beats(ts):
         b = grid.to_beats(ts) if len(ts) else np.zeros(0)
@@ -523,7 +674,9 @@ def build_level(analysis: dict, level: str) -> dict:
     dr = P.get("drums", [])
     raw["drums"] = [(float(b), h[1], float(h[2])) for b, h in zip(beats([h[0] for h in dr]), dr)] if dr else []
 
-    parts = [p for p in (build_melody(raw["melody"], level, ctx), build_chords(raw["chords"], level, ctx),
+    melody = build_melody(raw["melody"], level, ctx)
+    ctx["melody"] = melody.staves[0].events if melody else []
+    parts = [p for p in (melody, build_chords(raw["chords"], level, ctx),
                          build_bass(raw["bass"], level, ctx), build_drums(raw["drums"], level, ctx))
              if p is not None and any(st.events for st in p.staves)]
 

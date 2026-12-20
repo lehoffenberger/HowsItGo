@@ -9,7 +9,7 @@ from . import LEVELS, analysis as analysis_mod, harmony, levels, notation, rhyth
 
 # Bump when score.json gains fields or the levels are built differently: older pieces are then
 # rebuilt from their analysis the next time they are opened (see refresh).
-SCORE_FORMAT = 3
+SCORE_FORMAT = 4
 
 
 def _score_head(analysis: dict) -> dict:
@@ -24,6 +24,9 @@ def _score_head(analysis: dict) -> dict:
             "key_lock_set": analysis.get("key_lock") is not None,
             "accomp": analysis.get("accomp") or "auto",
             "accomp_levels": {lv: levels.accomp_style(analysis, lv) for lv in LEVELS},
+            "drums_style": analysis.get("drums_style") or "auto",
+            "drums_levels": {lv: levels.drum_style(analysis, lv) for lv in LEVELS},
+            "has_drums": bool(analysis["parts"].get("drums")),
             "engines": analysis["engines"], "levels": {}}
 
 
@@ -83,6 +86,18 @@ def rearrange(out_dir: str, accomp: str, musicxml: bool = True) -> dict:
             a.pop("accomp", None)
         else:
             a["accomp"] = accomp
+        return a
+    return _rewrite(out_dir, change, musicxml)
+
+
+def redrum(out_dir: str, style: str, musicxml: bool = True) -> dict:
+    """The reader's choice of drum part: one of levels.DRUM_STYLES."""
+    def change(a):
+        a = dict(a)
+        if style == "auto":
+            a.pop("drums_style", None)
+        else:
+            a["drums_style"] = style
         return a
     return _rewrite(out_dir, change, musicxml)
 

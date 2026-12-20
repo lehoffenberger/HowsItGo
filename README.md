@@ -91,6 +91,27 @@ left hand) or **Arpeggio** (broken chords in the left hand in 8th notes: root-3r
 notes. **Auto** (the default) gives block chords on Easy, arpeggios on Medium and the notes as played on
 Hard; for a song that uses notes outside its key on purpose (see above) Medium keeps the notes as played.
 
+Block chords and arpeggios are fitted under the written melody so they don't grate against it: a chord
+tone a half step (or a minor 9th) from a tune note sounding with it, F against the tune's E, is swapped for
+another chord tone, and over a treble tune nothing is voiced at or above the tune. (A low, bass-clef tune is
+accompanied from above, the way a guitar would.) Across the library this removes every arpeggio clash and
+all but a few passing-note rubs under held block chords.
+
+### Drums: played, groove or off
+
+The **Drums** panel writes **Played** (the hits heard), **Groove** (in each 8-bar section, the hits that come
+back in at least half of its bars, so fills and stray detections drop out; on Easy only the hits on the
+beat), or **Off**. For a song without drums, Groove adds a plain beat for the meter wherever there are
+chords: kick on 1 (and 3), snare on the backbeats, hi-hat 8ths; kick on 1 and snare on 4 in 6/8; kick on 1
+and snare on 2 and 3 in 3/4. **Auto** gives the groove on Easy and Medium, the hits on Hard, and no drums
+for a drumless song.
+
+### Lead sheet
+
+**View → Lead sheet** shows only the melody with chord names above it, the usual way songs are written for
+singers and players who make up their own accompaniment. The other parts keep playing as a backing track,
+and the PDF of this view is the lead sheet.
+
 ### Live key & chords
 
 **Live key ↗** in the top bar (or `/listen`) listens through the microphone and shows the key after a few
@@ -154,7 +175,10 @@ The MusicXML files open in MuseScore, Finale, Sibelius, Dorico, etc.
    a rock beat's kick on 1 and 3 and snare on 2 and 4 groups in twos. Bars and downbeats come from low-end
    attacks and harmonic change, then a **phase calibration** shifts the grid onto the actual attacks.
 7. **Key & chords** – Krumhansl–Schmuckler key profiles; beat-synchronous chroma matched against
-   maj/min/7/maj7/m7/dim/sus4 templates, smoothed by a Viterbi HMM that prefers changes on downbeats.
+   major, minor and dominant-7th templates, plus a low-register chroma (C1–B2, bass and accompaniment) that
+   favours the chord whose root is the bass note, smoothed by a Viterbi HMM that prefers changes on downbeats.
+   maj7, m7, dim and sus4 are added afterwards where a decided chord's own chroma clearly has the extra note:
+   offered to the decoder, they let Fmaj7 take Am's bars and Dm7 take F's.
 8. **Quantization with tuplets** – for every beat of every part, choose the subdivision (1, 2, 4 or
    triplet 3, 6, or quarter-note triplets over 2 beats; in compound time 3 and 6 are plain 8ths and 16ths and
    duplets are the exception, written as dotted notes) minimising timing error (in ms) + a complexity cost.
@@ -188,7 +212,7 @@ Swing is detected and written as straight 8ths with a *Swing* marking below Hard
 |---|---|
 | Melody (onset ±0.07 beat + exact pitch) | 0.98 |
 | Bass | 0.95 |
-| Kick / snare / hi-hat | 1.00 / 0.81 / 0.92 |
+| Kick / snare / hi-hat | 1.00 / 0.81 / 0.92 (Medium's groove: 1.00 / 1.00 / 0.97) |
 | Chords (per beat) | 1.00 |
 | Tempo, meter, key, polyrhythm (bars 9–10, 3:2) | all correct |
 
@@ -214,6 +238,12 @@ irons out some of the singer's anticipations, so 1.00 isn't reachable), the writ
 | [ROSVOT](https://github.com/RickyL-2000/ROSVOT) | 71 | 0.57 | 0.82 | 0.54 |
 | **GAME (medium) + key retuning** (used) | 62 | 0.73 | 0.88 | 0.61 |
 
+Chords on *Lost in the Ocean* (all 141 bars, against the piano cover's left hand): 0.69 of the time right
+(0.62 before the bass-register evidence and the smaller chord vocabulary). The cover reharmonizes some
+passages (at bars 129–139 the recording plays C–Am–F–G where the cover writes F–C–Am–G); counting the
+recording's own chords in the 35 bars where it clearly spells a different triad, the app is right 0.93 of the
+time (0.84 before).
+
 On the a cappella *Twinkle Twinkle* the written tune matches the textbook melody 0.72 (Hard) to 0.73
 (Easy), up from 0.68–0.69. GAME's sampling is slightly random, so a re-run can differ by a note or two.
 
@@ -223,6 +253,9 @@ the note segmenter on it (F1 1.00, 27 of 27 notes; the previous hysteresis segme
 ## Limitations / next steps
 
 - Toms, rides and open hi-hats are folded into kick/snare/hat/crash.
+- Chords for unaccompanied singing are read from the voice alone; a lead sheet for a cappella would need
+  chords implied by the tune (a harmonization), which isn't done yet. Key changes within a song aren't
+  followed (one key per song), which muddles the chords of a song that modulates.
 - Meter detection covers 2/4, 3/4, 4/4, 6/8 and 12/8 (5/4, 7/8 and other odd meters are not detected or
   offered); a song that could be heard either way, like a 6/8 ballad strummed in even quarters, may need
   the **Time & bars** fix. A pickup before bar 1 is written as a mostly empty first bar. Tempo changes are

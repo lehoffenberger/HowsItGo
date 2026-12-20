@@ -321,6 +321,21 @@ def set_accompaniment(pid: str, body: dict = Body(...)):
     return score
 
 
+@app.post("/api/pieces/{pid}/drums")
+def set_drums(pid: str, body: dict = Body(...)):
+    """How the drum part is written: {"style": "auto" | "played" | "groove" | "off"}."""
+    d = piece_dir(pid)
+    style = body.get("style")
+    if style not in levels.DRUM_STYLES:
+        raise HTTPException(400, f"style must be one of {', '.join(levels.DRUM_STYLES)}")
+    if not os.path.exists(os.path.join(d, "analysis.json")):
+        raise HTTPException(409, "this piece is not transcribed yet")
+    with piece_lock(pid):
+        score = pipeline.redrum(d, style, musicxml=False)
+    threading.Thread(target=_prebuild, args=(pid,), daemon=True).start()
+    return score
+
+
 def _prebuild(pid: str) -> None:
     for lv in LEVELS:
         try:

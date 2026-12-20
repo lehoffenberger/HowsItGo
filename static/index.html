@@ -52,7 +52,13 @@
     </button>
   </header>
 
-  <nav class="band" id="levels" role="radiogroup" aria-label="Level"></nav>
+  <div class="bands">
+    <nav class="band" id="levels" role="radiogroup" aria-label="Level"></nav>
+    <nav class="band view-band" id="viewSel" role="radiogroup" aria-label="View">
+      <button type="button" role="radio" data-view="score" title="Every part, as arranged at this level">Score</button>
+      <button type="button" role="radio" data-view="lead" title="The melody with chord names above it; the other parts still play">Lead sheet</button>
+    </nav>
+  </div>
 
   <section class="console" id="console">
     <div class="transport-btns">
@@ -133,6 +139,16 @@
           <button type="button" role="radio" data-acc="arpeggio" title="Broken chords in the left hand, from the chord names">Arpeggio</button>
         </div>
         <p class="hint" id="accHint"></p>
+      </section>
+      <section class="panel drums-panel">
+        <h3>Drums</h3>
+        <div class="seg ts-seg" id="drumSel" role="radiogroup" aria-label="How the drum part is written">
+          <button type="button" role="radio" data-drums="auto" title="A steady groove on Easy and Medium, the hits as played on Hard; none if the song has no drums">Auto</button>
+          <button type="button" role="radio" data-drums="played" title="The hits heard in the recording">Played</button>
+          <button type="button" role="radio" data-drums="groove" title="One clean pattern per section, or a plain beat for songs without drums">Groove</button>
+          <button type="button" role="radio" data-drums="off" title="No drum part">Off</button>
+        </div>
+        <p class="hint" id="drumHint"></p>
       </section>
       <section class="panel">
         <h3>Mixer</h3>

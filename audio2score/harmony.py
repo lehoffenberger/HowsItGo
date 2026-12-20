@@ -122,16 +122,26 @@ def beat_chroma(y: np.ndarray, sr: int, beat_times: np.ndarray, hop: int = 512) 
 HF_HOP = 2048   # frames of the stored harmony curve (analysis.json), ~93 ms at 22.05 kHz
 
 
-def harmony_frames(y: np.ndarray, sr: int, hop: int = 512) -> dict:
+def harmony_frames(y: np.ndarray, sr: int, hop: int = 512, y_low: np.ndarray | None = None) -> dict:
     """Chroma and loudness at a coarse fixed rate, stored with the analysis so chords can be
-    re-read on another beat grid (meter corrections) without the audio."""
+    re-read on another beat grid (meter corrections) without the audio. With y_low, also a chroma of
+    the low register (C1-B2) alone: the bass note is what tells C from Am and Am from F."""
     chroma = librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=hop, bins_per_octave=36, n_octaves=6)
     k = HF_HOP // hop
     n = chroma.shape[1] // k
     blocks = np.median(chroma[:, :n * k].reshape(12, n, k), axis=2) if n else np.zeros((12, 0))
     rms = np.array([float(np.sqrt(np.mean(y[i * HF_HOP:(i + 1) * HF_HOP] ** 2))) if i * HF_HOP < len(y) else 0.0
                     for i in range(n)])
-    return {"hop_s": HF_HOP / sr, "chroma": np.round(blocks, 3).tolist(), "rms": np.round(rms, 5).tolist()}
+    out = {"hop_s": HF_HOP / sr, "chroma": np.round(blocks, 3).tolist(), "rms": np.round(rms, 5).tolist()}
+    if y_low is not None and n:
+        C = np.abs(librosa.cqt(y_low, sr=sr, hop_length=hop, fmin=librosa.note_to_hz("C1"), n_bins=24,
+                               bins_per_octave=12))
+        low = C[:12] + C[12:]
+        m = min(n, low.shape[1] // k)
+        lb = np.zeros((12, n))
+        lb[:, :m] = low[:, :m * k].reshape(12, m, k).mean(axis=2)
+        out["low"] = np.round(lb / (lb.max() or 1.0), 4).tolist()
+    return out
 
 
 def pool_frames(hf: dict, beat_times: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -151,13 +161,35 @@ def pool_frames(hf: dict, beat_times: np.ndarray) -> tuple[np.ndarray, np.ndarra
     return (np.array(cols).T if cols else np.zeros((12, 0))), np.array(en)
 
 
+def pool_low(hf: dict, beat_times: np.ndarray) -> np.ndarray | None:
+    """12 x n_beats low-register chroma, each column summing to 1 (0 where silent); None if not stored."""
+    if not hf.get("low"):
+        return None
+    B = np.asarray(hf["low"], float)
+    n = B.shape[1]
+    idx = np.clip(np.round(np.asarray(beat_times) / hf["hop_s"]).astype(int), 0, n)
+    cols = [B[:, a:max(b, a + 1)].mean(axis=1) if a < n else np.zeros(12) for a, b in zip(idx[:-1], idx[1:])]
+    P = np.array(cols).T if cols else np.zeros((12, 0))
+    tot = P.sum(axis=0, keepdims=True)
+    return np.where(tot > 0, P / (tot + 1e-9), 0.0)
+
+
+DECODE = ("maj", "min", "7")   # the HMM picks roots among these; colours are added per segment after
+LOW_W = 0.35                   # weight of the low-register (bass) chroma in a chord's evidence
+
+
 def recognize_chords(chroma: np.ndarray, energy: np.ndarray, beats_per_bar: int,
                      bass_pc: np.ndarray | None = None, beat_len: float = 1.0,
-                     scale: set[int] | None = None) -> list[dict]:
+                     scale: set[int] | None = None, low: np.ndarray | None = None) -> list[dict]:
     """Viterbi decode of a chord HMM over beats. Returns segments {start, end, root, quality}.
     beat_len: beat length in quarter notes (1.5 in compound meters): evidence counts per unit of time.
-    scale: if given, only chords built from these pitch classes (the key's own chords) are considered."""
-    labels = [(r, q) for q in QUALITIES for r in range(12)]
+    scale: if given, only chords built from these pitch classes (the key's own chords) are considered.
+    low: 12 x n_beats low-register chroma (columns sum to 1): a chord whose root is the bass note gains.
+
+    Roots are decided among plain triads and dominant 7ths: offering maj7 / m7 / dim / sus4 to the
+    decoder lets e.g. Fmaj7 (F A C E) take Am's bars and Dm7 take F's. Those colours are then added to
+    a decided segment only where its own chroma clearly has the extra note (refine_quality)."""
+    labels = [(r, q) for q in DECODE for r in range(12)]
     T = chroma.shape[1]
     if T == 0:
         return []
@@ -172,6 +204,9 @@ def recognize_chords(chroma: np.ndarray, energy: np.ndarray, beats_per_bar: int,
         em[i] = tpl @ C - pen
         if bass_pc is not None:
             em[i] += 0.06 * (bass_pc == r)
+        if low is not None and low.shape[1] == T:
+            off = [(r + k) % 12 for k in range(12) if k not in iv]
+            em[i] += LOW_W * (low[r] - 0.5 * low[off].mean(axis=0))
         if scale is not None and any((r + k) % 12 not in scale for k in iv):
             em[i] -= 2.0
     quiet = energy < 0.08 * np.percentile(energy, 95)
@@ -206,5 +241,28 @@ def recognize_chords(chroma: np.ndarray, energy: np.ndarray, beats_per_bar: int,
         if sg["_s"] == len(labels):
             continue
         r, q = labels[sg["_s"]]
+        q = refine_quality(r, q, chroma[:, sg["start"]:sg["end"]], scale)
         out.append({"start": sg["start"], "end": sg["end"], "root": r, "quality": q})
     return out
+
+
+def refine_quality(root: int, quality: str, chroma: np.ndarray, scale: set[int] | None = None) -> str:
+    """Add a colour to a decided chord where the segment's chroma clearly carries it: a major or minor
+    7th, a diminished fifth, a suspended 4th. Notes outside a locked key's scale are not added."""
+    if chroma.size == 0:
+        return quality
+    m = np.median(chroma, axis=1)
+    m = m / (m.max() or 1.0)
+    at = lambda k: m[(root + k) % 12]
+    ok = lambda k: scale is None or (root + k) % 12 in scale
+    if quality == "maj":
+        if at(11) >= 0.6 and at(11) > at(10) + 0.15 and ok(11):
+            return "maj7"
+        if at(5) >= 0.7 and at(4) < 0.35 and ok(5):
+            return "sus4"
+    elif quality == "min":
+        if at(6) >= 0.6 and at(7) < 0.3 and ok(6):
+            return "dim"
+        if at(10) >= 0.6 and ok(10):
+            return "min7"
+    return quality
