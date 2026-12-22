@@ -43,6 +43,7 @@
     </div>
     <button id="newBtn" class="tune-in" aria-label="New transcription"><span class="plus">+</span><span class="lbl">Tune in a song</span></button>
     <div class="spacer"></div>
+    <button id="phoneBtn" class="link phone-btn" type="button" hidden title="Show the QR code that opens HowsItGo? on your phone">Phone</button>
     <a class="link live-link" href="/listen" title="Find the key and chords of what you play or sing, live">Live key ↗</a>
     <button class="link pdf-btn" type="button" title="Download the shown parts at this level as a PDF">PDF ↓</button>
     <a id="downloadXml" class="link xml-link" href="#" download>MusicXML ↓</a>
@@ -228,6 +229,16 @@
   </main>
   <div class="scrim" id="scrim"></div>
 
+  <dialog id="phoneDlg">
+    <form method="dialog">
+      <h2>Open on your phone</h2>
+      <p class="hint">Scan a code with the phone's camera. You only need to do it once: the phone's browser
+        remembers it. Then use <b>Share → Add to Home Screen</b> for an app icon. The codes hold your private
+        access key, so don't share them.</p>
+      <div id="phoneQrs" class="phone-qrs"></div>
+      <div class="dlg-actions"><button class="tune-in">Done</button></div>
+    </form>
+  </dialog>
   <dialog id="lyricsDlg">
     <form method="dialog">
       <h2>Lyrics</h2>

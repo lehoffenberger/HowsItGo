@@ -658,6 +658,25 @@
     $("lyricsHeard").hidden = S.score.lyrics !== "typed";
     $("lyricsDlg").showModal();
   }
+  // On the Mac itself: a Phone button that shows the QR codes (there may be no terminal to print them in).
+  async function setupPhone() {
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) return;
+    let info;
+    try { info = await (await api("/api/phone")).json(); } catch { return; }
+    if (!info.phone_mode || !(info.wifi || info.away)) return;
+    const btn = $("phoneBtn");
+    btn.hidden = false;
+    btn.onclick = async () => {
+      try { info = await (await api("/api/phone")).json(); } catch {}
+      const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+      const card = (l, title, note) => l ? `<div class="phone-qr"><div class="qr">${l.qr}</div><h3>${title}</h3><p>${note}</p><code>${esc(l.base)}</code></div>` : "";
+      $("phoneQrs").innerHTML =
+        card(info.away, "Anywhere", "Needs Tailscale switched on on the phone. Recording works here.") +
+        card(info.wifi, "Home Wi-Fi", "Phone on the same Wi-Fi as this Mac.");
+      $("phoneDlg").showModal();
+    };
+  }
+
   function setupLyrics() {
     $("lyricsOn").onchange = () => {
       S.lyricsOn = $("lyricsOn").checked;
@@ -1414,6 +1433,7 @@
     setupAccomp();
     setupDrums();
     setupLyrics();
+    setupPhone();
     setupView();
     renderLevels();
     renderView();

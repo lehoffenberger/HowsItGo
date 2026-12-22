@@ -63,10 +63,15 @@ LOCKED_PAGE = """<!doctype html><meta name=viewport content="width=device-width,
 <div><h2>HowsItGo?</h2><p>This receiver is locked.<br>Scan the QR code shown in the terminal on your Mac.</p></div>"""
 
 
+def is_local(request: Request) -> bool:
+    """From this Mac itself, not relayed by a proxy on it."""
+    return bool(request.client and request.client.host in ("127.0.0.1", "::1")
+                and not any(h in request.headers for h in PROXY_HEADERS))
+
+
 @app.middleware("http")
 async def require_key(request: Request, call_next):
-    if not PHONE_MODE or (request.client and request.client.host in ("127.0.0.1", "::1")
-                          and not any(h in request.headers for h in PROXY_HEADERS)):
+    if not PHONE_MODE or is_local(request):
         return await call_next(request)
     path = request.url.path
     if path.startswith(PUBLIC_PATHS):
@@ -163,6 +168,29 @@ def index():
 def listen_page():
     """Live key & chord finder: runs entirely in the browser."""
     return FileResponse(os.path.join(STATIC, "listen.html"))
+
+
+@app.get("/api/phone")
+def phone_links(request: Request):
+    """The phone links and their QR codes, for the Phone button. Only the Mac itself may ask."""
+    if not is_local(request):
+        raise HTTPException(404)
+    if not PHONE_MODE:
+        return {"phone_mode": False}
+    import qrcode
+    import qrcode.image.svg
+
+    def link(base: str | None):
+        if not base:
+            return None
+        url = f"{base}/?key={access_key()}"
+        svg = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathFillImage, box_size=10, border=2)
+        return {"base": base, "qr": svg.to_string(encoding="unicode")}
+
+    port = request.url.port or 8000
+    lan = lan_addresses()
+    return {"phone_mode": True, "wifi": link(f"http://{lan[0]}:{port}" if lan else None),
+            "away": link(tailscale_url(port))}
 
 
 @app.get("/api/pieces")

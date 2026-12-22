@@ -30,6 +30,18 @@ For voice memos and links, install the converters: `brew install ffmpeg deno`. f
 (in `requirements.txt`) fetches audio from YouTube and most video/audio sites; it needs deno for YouTube.
 Links are limited to 15 minutes. Only use audio you have the right to download.
 
+### A Mac app instead of the terminal
+
+```bash
+tools/make_mac_app.sh        # makes ~/Applications/HowsItGo.app (drag it to the Dock)
+```
+
+Click **HowsItGo** to start the server (in phone mode) and open the page. Click it again while it runs to
+open the page or **Stop server**. The first time, macOS may ask to let it use the folder the project is in
+(for example Desktop): allow it. The server keeps running after you close the page and logs to
+`out/server.log`. `tools/server_ctl.sh start|stop|status` does the same from a terminal. On the Mac, the
+**Phone** button in the top bar shows the QR codes for your phone.
+
 ### On your phone
 
 ```bash
