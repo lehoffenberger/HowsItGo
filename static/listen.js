@@ -345,7 +345,7 @@
 
   async function startMic() {
     if (!window.isSecureContext || !navigator.mediaDevices) {
-      setStatus("The microphone needs a secure (https) page. On this Mac, open http://127.0.0.1:8000/listen. You can still drop a recording here.");
+      setStatus("The microphone needs a secure (https) page. Open the Tailscale https address, or http://127.0.0.1:8000/listen on the Mac. You can still drop a recording here.");
       return;
     }
     stop();
@@ -459,7 +459,7 @@
     drop.addEventListener("drop", (e) => { const f = e.dataTransfer.files[0]; if (f) analyzeFile(f); });
     if (!window.isSecureContext || !navigator.mediaDevices) {
       $("micBtn").disabled = true;
-      setStatus("The live microphone needs a secure (https) page; on this Mac use http://127.0.0.1:8000/listen. Recordings work here too.");
+      setStatus("The live microphone needs a secure (https) page; open the Tailscale https address, or http://127.0.0.1:8000/listen on the Mac. Recordings work here too.");
     }
     document.addEventListener("keydown", (e) => { if (e.code === "Space" && e.target === document.body) { e.preventDefault(); $("micBtn").click(); } });
   }

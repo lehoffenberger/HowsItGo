@@ -1381,7 +1381,7 @@
     $("drawerGrip").parentElement.addEventListener("touchmove", (e) => { if (y0 !== null && e.touches[0].clientY - y0 > 70) { setDrawer(false); y0 = null; } }, { passive: true });
     if (!window.isSecureContext || !navigator.mediaDevices) {
       $("recBtn").disabled = true;
-      $("recHint").textContent = "Recording in the browser needs a secure (https) connection, which phone mode on Wi-Fi doesn't have. Record with Voice Memos instead and upload the file.";
+      $("recHint").textContent = "Recording in the browser needs a secure (https) connection, which phone mode on Wi-Fi doesn't have. Open the Tailscale https address instead, or record with Voice Memos and upload the file.";
     }
     $("playBtn").onclick = play;
     $("stopBtn").onclick = stop;

@@ -1,7 +1,7 @@
 """HowsItGo? web app: upload / link / record audio, transcribe it, and practice with the player.
 
   .venv/bin/python server.py            # this Mac only: http://127.0.0.1:8000
-  .venv/bin/python server.py --phone    # also your phone on the same Wi-Fi (scan the QR code)
+  .venv/bin/python server.py --phone    # also your phone on the same Wi-Fi, or anywhere via Tailscale (QR code)
 
 Phone mode opens the server to the local network, so every request from another device must
 carry a secret access key (kept in .access_key; the QR link sets it as a cookie once).
@@ -45,6 +45,8 @@ PHONE_MODE = False
 KEY_FILE = os.path.join(ROOT, ".access_key")
 COOKIE = "howsitgo_key"
 PUBLIC_PATHS = ("/static/manifest.webmanifest", "/static/icons/")
+# A request relayed by a proxy on this Mac (tailscale serve) arrives from 127.0.0.1 but is not local.
+PROXY_HEADERS = ("x-forwarded-for", "tailscale-user-login", "forwarded")
 
 
 def access_key() -> str:
@@ -63,7 +65,8 @@ LOCKED_PAGE = """<!doctype html><meta name=viewport content="width=device-width,
 
 @app.middleware("http")
 async def require_key(request: Request, call_next):
-    if not PHONE_MODE or (request.client and request.client.host in ("127.0.0.1", "::1")):
+    if not PHONE_MODE or (request.client and request.client.host in ("127.0.0.1", "::1")
+                          and not any(h in request.headers for h in PROXY_HEADERS)):
         return await call_next(request)
     path = request.url.path
     if path.startswith(PUBLIC_PATHS):
@@ -454,6 +457,44 @@ def lan_addresses() -> list[str]:
     return addrs
 
 
+def _tailscale(*args: str) -> str:
+    for exe in (shutil.which("tailscale"), "/Applications/Tailscale.app/Contents/MacOS/Tailscale"):
+        if exe and os.path.exists(exe):
+            try:
+                return subprocess.run([exe, *args], capture_output=True, text=True, timeout=5).stdout
+            except Exception:
+                return ""
+    return ""
+
+
+def tailscale_url(port: int) -> str | None:
+    """The address that reaches this Mac from your other devices anywhere, if Tailscale is on:
+    https://<mac>.<tailnet>.ts.net when `tailscale serve` relays it to this port, else http://100.x.y.z:port."""
+    try:
+        st = json.loads(_tailscale("status", "--json") or "{}")
+    except ValueError:
+        return None
+    if st.get("BackendState") != "Running":
+        return None
+    me = st.get("Self") or {}
+    dns = (me.get("DNSName") or "").rstrip(".")
+    serve = _tailscale("serve", "status", "--json")
+    if dns and (f"127.0.0.1:{port}" in serve or f"localhost:{port}" in serve):
+        return f"https://{dns}"
+    ips = [ip for ip in me.get("TailscaleIPs") or [] if "." in ip]
+    return f"http://{ips[0]}:{port}" if ips else None
+
+
+def print_qr(url: str) -> None:
+    try:
+        import qrcode
+        q = qrcode.QRCode(border=1)
+        q.add_data(url)
+        q.print_ascii(invert=True)
+    except ImportError:
+        pass
+
+
 def main() -> None:
     global PHONE_MODE
     ap = argparse.ArgumentParser(description="HowsItGo? server")
@@ -471,13 +512,12 @@ def main() -> None:
             print(f"  On your phone (same Wi-Fi): {url}")
             for a in addrs[1:]:
                 print(f"                         or: http://{a}:{args.port}/?key={key}")
-            try:
-                import qrcode
-                q = qrcode.QRCode(border=1)
-                q.add_data(url)
-                q.print_ascii(invert=True)
-            except ImportError:
-                pass
+            print_qr(url)
+        away = tailscale_url(args.port)
+        if away:
+            print(f"  Anywhere, with Tailscale on your phone: {away}/?key={key}")
+            print_qr(f"{away}/?key={key}")
+        if addrs or away:
             print("  Then use Share > Add to Home Screen for an app icon.")
             print("  Anyone without the key gets a locked page. New key: delete .access_key and restart.\n")
     uvicorn.run(app, host=host, port=args.port, log_level="warning")

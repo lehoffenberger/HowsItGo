@@ -43,9 +43,19 @@ Links are limited to 15 minutes. Only use audio you have the right to download.
    Browsers allow microphone recording only on `localhost` or HTTPS, so **Record** is disabled over plain
    Wi-Fi http.
 
-The Mac does the transcription, so it must be on and running the server. To use it away from home, put
-both devices on [Tailscale](https://tailscale.com) and run `tailscale serve 8000` for an HTTPS address
-(which also enables in-app recording).
+The Mac does the transcription, so it must be on and running the server.
+
+**Away from home.** Put the Mac and the phone on [Tailscale](https://tailscale.com) (free for personal use;
+sign in to the same account on both), then once on the Mac:
+
+```bash
+tailscale serve --bg http://127.0.0.1:8000   # first time: it links to a page to allow Serve for your account
+```
+
+That gives the Mac a private address like `https://<mac>.<tailnet>.ts.net` that only your own devices can
+open. `server.py --phone` finds it and prints a second QR code for it. Requests that come in through it still
+need the access key. Because the address is HTTPS, **Record** and **Live key** can use the phone's microphone
+there. To stop it: `tailscale serve --https=443 off`.
 
 ### Sounds, themes and PDF
 
@@ -152,7 +162,7 @@ together; generated piano and bass parts stay in their usual range.
 seconds and the chords as they change, with Roman numerals, on the tonal-field dial. You can also drop a
 recording on it to read its key and chord list in a second or two. It runs entirely in the browser:
 nothing is uploaded, and it works without the transcription models. Browsers allow the microphone only on
-`localhost` or HTTPS, so on the phone over plain Wi-Fi use the file drop (or an HTTPS address).
+`localhost` or HTTPS, so on the phone over plain Wi-Fi use the file drop, or open the Tailscale HTTPS address (see *On your phone*).
 
 How it listens: 1/3-second FFT frames, ten a second; spectral peaks, corrected for the recording's tuning,
 fold into a 12-tone chroma (when one voice or instrument is alone, only its fundamental counts, so a sung
