@@ -134,7 +134,14 @@ def worker() -> None:
             src = opts.get("source")
             if opts.get("url"):
                 write_status(d, message="downloading audio from the link", progress=0.01)
-                src, page_title = audio_io.fetch_url(opts["url"], d)
+                try:
+                    src, page_title = audio_io.fetch_url(opts["url"], d)
+                except audio_io.AudioError as e:
+                    fb = audio_io.notube_link(opts["url"])   # YouTube said no: offer noTube instead
+                    gone = ("minutes long", "playlist", "is unavailable", "Private video", "been removed")
+                    if fb and not any(g in str(e) for g in gone):
+                        write_status(d, fallback=fb)
+                    raise
                 if page_title and not opts.get("title_given"):
                     opts["title"] = page_title
                     write_status(d, title=page_title)
@@ -203,7 +210,7 @@ def list_pieces():
             continue
         with open(sp) as f:
             st = json.load(f)
-        out.append({"id": pid, **{k: st.get(k) for k in ("title", "state", "progress", "message", "created")}})
+        out.append({"id": pid, **{k: st.get(k) for k in ("title", "state", "progress", "message", "created", "fallback", "title_given")}})
     out.sort(key=lambda p: p.get("created") or 0, reverse=True)
     return out
 
@@ -230,13 +237,103 @@ async def create_piece(file: UploadFile | None = File(None), url: str = Form("")
         default_title = os.path.splitext(file.filename or "Recording")[0]
     else:
         opts["url"] = url.strip()
-        default_title = os.path.splitext(os.path.basename(url.split("?")[0]))[0] or "Link"
+        default_title = ("YouTube video" if audio_io.youtube_id(url) else
+                         os.path.splitext(os.path.basename(url.split("?")[0]))[0] or "Link")
+    return _queue(pid, opts, title, default_title)
+
+
+def _queue(pid: str, opts: dict, title: str, default_title: str) -> dict:
+    d = os.path.join(LIB, pid)
     opts["title"] = title.strip() or default_title
     opts["title_given"] = bool(title.strip())
     write_status(d, state="queued", progress=0.0, message="waiting in queue", title=opts["title"],
-                 created=time.time(), source=os.path.basename(opts.get("source", "")))
+                 title_given=opts["title_given"], created=time.time(),
+                 source=os.path.basename(opts.get("source", "")),
+                 job={k: opts.get(k) for k in ("engine", "meter", "url")})
     jobs.put((pid, opts))
     return {"id": pid}
+
+
+def resume_interrupted() -> None:
+    """Jobs that were queued or running when the server stopped start again from the beginning."""
+    found = []
+    for pid in os.listdir(LIB):
+        d = os.path.join(LIB, pid)
+        sp = os.path.join(d, "status.json")
+        if not ID_RE.match(pid) or not os.path.exists(sp):
+            continue
+        try:
+            with open(sp) as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if st.get("state") in ("queued", "running"):
+            found.append((st.get("created") or 0, pid, st))
+    for _, pid, st in sorted(found, reverse=True):   # newest first
+        d = os.path.join(LIB, pid)
+        job = st.get("job") or {}
+        opts = {"engine": job.get("engine") or "auto", "meter": job.get("meter"), "title": st.get("title"),
+                "title_given": True}
+        src = os.path.join(d, st.get("source") or "")
+        if st.get("source") and os.path.isfile(src):
+            opts["source"] = src
+        elif job.get("url"):
+            opts["url"] = job["url"]
+            opts["title_given"] = bool(st.get("title_given"))
+        else:
+            write_status(d, state="error", message="interrupted when the server stopped; please add it again")
+            continue
+        write_status(d, state="queued", progress=0.0, message="waiting in queue (restarted)")
+        jobs.put((pid, opts))
+        print(f"  resuming: {st.get('title')}")
+
+
+# ---------------------------------------------------------------- the Downloads folder (this Mac only)
+# After a link fails and you download the MP3 yourself (e.g. from noTube), the page on the Mac watches
+# ~/Downloads for it and imports it, so you don't have to find and upload the file.
+DOWNLOADS = os.path.join(os.path.expanduser("~"), "Downloads")
+
+
+@app.get("/api/downloads/latest")
+def latest_download(request: Request, since: float = 0):
+    """The newest audio file in ~/Downloads that arrived at or after `since` (epoch seconds)."""
+    if not is_local(request):
+        raise HTTPException(404)
+    best = None
+    try:
+        with os.scandir(DOWNLOADS) as it:
+            for e in it:
+                if not e.is_file() or os.path.splitext(e.name)[1].lower() not in audio_io.AUDIO_EXTS:
+                    continue   # unfinished downloads (.crdownload, Safari's .download folders) are skipped
+                st = e.stat()
+                t = max(st.st_mtime, getattr(st, "st_birthtime", 0))
+                if t >= since and (best is None or t > best["time"]):
+                    best = {"name": e.name, "time": t, "size": st.st_size}
+    except OSError:
+        raise HTTPException(403, "HowsItGo can't read your Downloads folder")
+    return {"file": best}
+
+
+@app.post("/api/downloads/import")
+def import_download(request: Request, body: dict = Body(...)):
+    """Transcribe a file from ~/Downloads (named by latest_download)."""
+    if not is_local(request):
+        raise HTTPException(404)
+    name = os.path.basename(str(body.get("name") or ""))
+    path = os.path.join(DOWNLOADS, name)
+    ext = os.path.splitext(name)[1].lower()
+    if not name or ext not in audio_io.AUDIO_EXTS or not os.path.isfile(path):
+        raise HTTPException(404, "no such audio file in Downloads")
+    engine = body.get("engine") if body.get("engine") in ("auto", "classic") else "auto"
+    meter = body.get("meter") if body.get("meter") in TIME_SIGS else None
+    pid = uuid.uuid4().hex[:12]
+    d = os.path.join(LIB, pid)
+    os.makedirs(d)
+    src = os.path.join(d, "source" + ext)
+    shutil.copyfile(path, src)
+    stem = os.path.splitext(name)[0]
+    stem = re.sub(r"\s*[\(\[](official.*?|lyrics?.*?|audio|mp3|hq|hd)[\)\]]\s*", " ", stem, flags=re.I).strip() or stem
+    return _queue(pid, {"engine": engine, "meter": meter, "source": src}, str(body.get("title") or ""), stem)
 
 
 @app.get("/api/pieces/{pid}")
@@ -548,6 +645,7 @@ def main() -> None:
         if addrs or away:
             print("  Then use Share > Add to Home Screen for an app icon.")
             print("  Anyone without the key gets a locked page. New key: delete .access_key and restart.\n")
+    resume_interrupted()
     uvicorn.run(app, host=host, port=args.port, log_level="warning")
 
 

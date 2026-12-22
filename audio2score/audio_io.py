@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import urllib.parse
@@ -68,6 +69,34 @@ def normalize_audio(path: str) -> str:
     if os.path.abspath(path) != os.path.abspath(out):
         os.remove(path)
     return out
+
+
+YT_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
+
+
+def youtube_id(url: str) -> str | None:
+    """The video id of a YouTube link (watch, youtu.be, shorts, live, embed, music/m. hosts), else None."""
+    try:
+        u = urllib.parse.urlparse(url.strip())
+    except ValueError:
+        return None
+    host = (u.hostname or "").lower().removeprefix("www.").removeprefix("m.").removeprefix("music.")
+    if host == "youtu.be":
+        vid = u.path.strip("/").split("/")[0]
+    elif host in ("youtube.com", "youtube-nocookie.com"):
+        q = urllib.parse.parse_qs(u.query).get("v")
+        parts = u.path.strip("/").split("/")
+        vid = q[0] if q else (parts[1] if len(parts) > 1 and parts[0] in ("shorts", "live", "embed", "v") else "")
+    else:
+        return None
+    return vid if YT_ID.match(vid or "") else None
+
+
+def notube_link(url: str) -> str | None:
+    """noTube's converter page with this YouTube video filled in (their youtube.com -> notube.net trick).
+    The person converts and downloads it there themselves; HowsItGo never drives that site."""
+    vid = youtube_id(url)
+    return f"https://notube.net/watch?v={vid}" if vid else None
 
 
 def fetch_url(url: str, dest_dir: str, log: Callable[[str], None] = print) -> tuple[str, str | None]:

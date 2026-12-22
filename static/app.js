@@ -50,6 +50,7 @@
   const nowQ = () => notate(transport.getTicksAtTime(Tone.immediate()) / PPQ);
   const barStartTicks = (bar) => Math.round(perform((bar - 1) * bpb()) * PPQ);
   const midiHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+  const ON_MAC = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);   // the page is open on the server's Mac
   const api = async (path, opts) => {
     const r = await fetch(path, opts);
     if (r.status === 401) { toast("This receiver is locked: scan the QR code shown on your Mac.", 6000); throw new Error("locked"); }
@@ -660,7 +661,7 @@
   }
   // On the Mac itself: a Phone button that shows the QR codes (there may be no terminal to print them in).
   async function setupPhone() {
-    if (!["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)) return;
+    if (!ON_MAC) return;
     let info;
     try { info = await (await api("/api/phone")).json(); } catch { return; }
     if (!info.phone_mode || !(info.wifi || info.away)) return;
@@ -1187,6 +1188,54 @@
     row.querySelector("b").textContent = st.title || "Untitled";
     row.querySelector(".msg").textContent = `couldn't transcribe: ${st.message || "unknown error"}`;
     row.querySelector(".rm").onclick = async () => { if (await deletePiece(id, st.title || "Untitled")) row.remove(); };
+    if (st.fallback) offerNotube(row, id, st);
+  }
+  // YouTube refused the link: offer noTube's converter (the person downloads the MP3 there). On the Mac,
+  // the page then watches the Downloads folder and imports the file; on the phone it goes through the File tab.
+  function offerNotube(row, id, st) {
+    row.querySelector(".msg").textContent = "YouTube didn't let HowsItGo download this one.";
+    const box = document.createElement("div");
+    box.className = "fallback";
+    box.innerHTML = `<p></p><div class="row"><a class="tune-in small" target="_blank" rel="noopener noreferrer">Get the MP3 from noTube ↗</a><span class="wait"></span></div>`;
+    box.querySelector("p").textContent = ON_MAC
+      ? "Get the MP3 from noTube instead: click Download there, and HowsItGo picks the file up from your Downloads folder by itself."
+      : "Get the MP3 from noTube instead: download it there, then come back and upload it on the File / voice memo tab.";
+    const a = box.querySelector("a");
+    a.href = st.fallback;
+    a.onclick = () => {
+      if (ON_MAC) waitForDownload(row, id, st, Date.now() / 1000 - 5);
+      else box.querySelector(".wait").textContent = "Then choose the file on the File / voice memo tab.";
+    };
+    row.appendChild(box);
+  }
+  async function waitForDownload(row, id, st, since) {
+    if (row.dataset.waiting) return;
+    row.dataset.waiting = "1";
+    const msg = row.querySelector(".wait");
+    msg.textContent = "Waiting for the MP3 in Downloads…";
+    let last = null;
+    const end = Date.now() + 15 * 60e3;
+    while (row.isConnected && Date.now() < end) {
+      await new Promise((r) => setTimeout(r, 2000));
+      let f;
+      try { f = (await (await api(`/api/downloads/latest?since=${since}`)).json()).file; }
+      catch (e) { msg.textContent = "Can't read the Downloads folder: upload the file on the File tab instead."; break; }
+      if (f && last && f.name === last.name && f.size === last.size && f.size > 0) {   // finished writing
+        msg.textContent = `Found “${f.name}”`;
+        try {
+          const body = { name: f.name, title: st.title_given ? st.title : "", engine: $("engineInput").value, meter: $("meterInput").value };
+          const { id: nid } = await (await api("/api/downloads/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).json();
+          await api(`/api/pieces/${id}`, { method: "DELETE" }).catch(() => {});
+          row.remove();
+          watchJob(nid);
+          await refreshPieces();
+        } catch (e) { msg.textContent = "Couldn't import it: " + e.message; }
+        return;
+      }
+      last = f;
+    }
+    if (row.isConnected && Date.now() >= end) msg.textContent = "Stopped waiting. Upload the file on the File tab instead.";
+    delete row.dataset.waiting;
   }
   async function watchJob(id) {
     const row = document.createElement("div");

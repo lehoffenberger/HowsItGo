@@ -30,6 +30,15 @@ For voice memos and links, install the converters: `brew install ffmpeg deno`. f
 (in `requirements.txt`) fetches audio from YouTube and most video/audio sites; it needs deno for YouTube.
 Links are limited to 15 minutes. Only use audio you have the right to download.
 
+**When YouTube refuses** (its "confirm you're not a bot" check comes and goes), the failed link offers
+**Get the MP3 from noTube ↗**, which opens [noTube](https://notube.net)'s converter with the video filled in.
+You download the MP3 there yourself; HowsItGo never drives that site (its terms forbid robots). On the Mac,
+the page then watches `~/Downloads` and starts transcribing the new audio file by itself (the first time,
+macOS may ask to let HowsItGo read Downloads). On the phone, upload the downloaded file on the File tab.
+
+If the server stops while songs are being transcribed, they start again from the beginning the next time
+it starts.
+
 ### A Mac app instead of the terminal
 
 ```bash
